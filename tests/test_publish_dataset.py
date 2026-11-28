@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import json
 import logging
 from pathlib import Path
 from types import ModuleType
@@ -31,7 +32,13 @@ def test_publish_writes_and_logs_only_the_served_files(
 ) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    columns = ["acc", "text", "iso_val_orig", "iso_match_route", *publish_dataset.SCALAR_TYPES]
+    columns = [
+        "accession",
+        "text",
+        "iso_val_orig",
+        "iso_match_route",
+        *publish_dataset.SCALAR_TYPES,
+    ]
     rows = [
         [
             "SAMN1",
@@ -106,6 +113,49 @@ def test_publish_renames_the_source_database_columns_in_every_format(
     assert '"bioproject_accessions":["PRJNA1","PRJNA2"]' in jsonl[0].replace(" ", "")
     assert '"bioproject_accessions":["PRJNA3"]' in jsonl[1].replace(" ", "")
     assert '"bioproject_accessions":null' in jsonl[2].replace(" ", "")
+
+
+def test_publish_writes_the_default_order_preview_first_in_the_parquet(
+    publish_dataset: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(publish_dataset, "PREVIEW_RECORDS", 2)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    accessions = ["SAMN5", "SAMN3", "SAMN1", "SAMN6", "SAMN4", "SAMN2"]
+    blanks = ["" for _ in publish_dataset.SCALAR_TYPES]
+    (run_dir / "run.tsv").write_text(
+        "\n".join(
+            "\t".join(record)
+            for record in (
+                ["accession", *publish_dataset.SCALAR_TYPES],
+                *([accession, *blanks] for accession in accessions),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    publish_dataset.publish(run_dir)
+
+    preview = [
+        accession
+        for (accession,) in duckdb.sql(
+            "SELECT a FROM unnest(?) t(a) ORDER BY hash(a || 'baccurate123'), a LIMIT 2",
+            params=[accessions],
+        ).fetchall()
+    ]
+    rest = [accession for accession in accessions if accession not in preview]
+    stem = f"baccurate_metadata_v{publish_dataset.package_version('baccurate')}"
+    parquet = (run_dir / f"{stem}.parquet").as_posix()
+    written = duckdb.sql(f"SELECT biosample_accession FROM '{parquet}'").fetchall()
+    assert [accession for (accession,) in written] == preview + rest
+
+    jsonl = gzip.decompress((run_dir / f"{stem}.jsonl.gz").read_bytes()).decode()
+    records = [json.loads(line) for line in jsonl.splitlines()]
+    assert [record["biosample_accession"] for record in records] == accessions
+    assert duckdb.sql(f"SELECT * FROM '{parquet}' LIMIT 0").columns == list(records[0])
 
 
 def test_find_dataset_rejects_a_run_directory_without_its_dataset(

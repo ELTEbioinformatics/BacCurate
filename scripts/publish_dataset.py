@@ -68,8 +68,14 @@ PUBLISHED_NAMES = {
 
 SCALAR_ISOLATION_COLUMNS = frozenset({"iso_match_route"})
 
+# Keep in sync with baccurate-site (useSearchFilters.js and scripts/release.py).
+SHUFFLE_ORDER = "hash(biosample_accession || 'baccurate123'), biosample_accession"
+PREVIEW_RECORDS = 16_384
+
 
 def _is_list(column: str) -> bool:
+    # The other isolation-source columns are lists, including the facet columns
+    # between iso_val_orig and iso_term_ids, which the ontology names at runtime.
     if column in SCALAR_ISOLATION_COLUMNS:
         return False
     return column in LIST_COLUMNS or column.startswith("iso_")
@@ -173,8 +179,17 @@ def publish(run_dir: Path) -> None:
     _compress_with_published_header(dataset, tsv)
     connection.execute(f"COPY published TO '{jsonl}' (FORMAT json, COMPRESSION gzip)")
     connection.execute(
-        f"COPY published TO '{parquet}' "
-        "(FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 19, WRITE_BLOOM_FILTER false)"
+        f"""COPY (
+            SELECT * EXCLUDE (file_row, shuffle_rank)
+            FROM (
+                SELECT *, row_number() OVER (ORDER BY {SHUFFLE_ORDER}) AS shuffle_rank
+                FROM (SELECT *, row_number() OVER () AS file_row FROM published)
+            )
+            ORDER BY shuffle_rank > {PREVIEW_RECORDS},
+                CASE WHEN shuffle_rank <= {PREVIEW_RECORDS} THEN shuffle_rank END,
+                file_row
+        ) TO '{parquet}'
+        (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 19, WRITE_BLOOM_FILTER false)"""
     )
     connection.close()
     terms = Path(
