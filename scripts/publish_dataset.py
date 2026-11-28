@@ -172,7 +172,10 @@ def publish(run_dir: Path) -> None:
 
     _compress_with_published_header(dataset, tsv)
     connection.execute(f"COPY published TO '{jsonl}' (FORMAT json, COMPRESSION gzip)")
-    connection.execute(f"COPY published TO '{parquet}' (FORMAT parquet, COMPRESSION zstd)")
+    connection.execute(
+        f"COPY published TO '{parquet}' "
+        "(FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 19, WRITE_BLOOM_FILTER false)"
+    )
     connection.close()
     terms = Path(
         shutil.copy2(DEFAULT_ISOLATION_SOURCE_ONTOLOGY_DIRECTORY / TERMS_FILENAME, run_dir)
