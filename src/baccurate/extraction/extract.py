@@ -1,10 +1,11 @@
 """Extraction of BacCurate-specific BioSample metadata from the NCBI snapshots."""
 
 import csv
+import json
 import logging
 import os
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -15,7 +16,7 @@ from baccurate.extraction.io import InclusionRoute, load_taxon_map
 from baccurate.extraction.manual_review import ReviewWorklists
 from baccurate.extraction.selection import SelectionConfig
 from baccurate.extraction.tables import COLUMNS, INTERMEDIATE_COLUMNS, extracted_metadata_row
-from baccurate.extraction.xml import SelectionCounters, process_biosample_xml
+from baccurate.extraction.xml import BioProjectLink, SelectionCounters, process_biosample_xml
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
     provenance_path_for,
@@ -70,7 +71,7 @@ def run_extraction(
     provenance_path = provenance_path_for(output_path)
     extracted_record_count = 0
     inclusion_route_counts: Counter[InclusionRoute] = Counter()
-    linked_project_samples: dict[str, set[str]] = defaultdict(set)
+    linked_project_ids: set[str] = set()
 
     with tempfile.TemporaryDirectory(
         prefix=f".{output_path.stem}-", dir=output_path.parent
@@ -87,7 +88,7 @@ def run_extraction(
             records = process_biosample_xml(
                 str(paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH), selection_config.evaluate, counters
             )
-            for accession, decisions, bioproject_ids, ncbi_organism in records:
+            for accession, decisions, bioproject_links, ncbi_organism in records:
                 for decision in decisions:
                     review_worklists.observe(decision, accession=accession)
                 assignment = taxon_assignment_by_accession.get(accession)
@@ -97,7 +98,7 @@ def run_extraction(
                     accession=accession,
                     assignment=assignment,
                     ncbi_organism=ncbi_organism,
-                    bioproject_id="||".join(bioproject_ids),
+                    bioproject_links=_encode_bioproject_links(bioproject_links),
                     bioproject_accession="",
                     decisions=decisions,
                 )
@@ -105,14 +106,15 @@ def run_extraction(
                     writer.writerow(extracted_metadata_values)
                     extracted_record_count += 1
                     inclusion_route_counts[assignment.inclusion_route] += 1
-                    for project_id in bioproject_ids:
-                        linked_project_samples[project_id].add(accession)
+                    linked_project_ids.update(link.project_id for link in bioproject_links)
 
         accession_by_bioproject_id = resolve_bioproject_accessions(
             paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-            linked_project_samples,
+            linked_project_ids,
         )
-        _write_resolved_rows(spool_path, temporary_output_path, accession_by_bioproject_id)
+        link_counts = _write_resolved_rows(
+            spool_path, temporary_output_path, accession_by_bioproject_id
+        )
 
         provenance = ExtractedMetadataProvenance.create(
             biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
@@ -123,8 +125,12 @@ def run_extraction(
 
         review_worklist_paths = review_worklists.write(output_path.parent)
         logger.info(
-            "Linked BioProject IDs without an accession in the BioProject XML: %d",
-            len(linked_project_samples.keys() - accession_by_bioproject_id.keys()),
+            "Linked BioProjects resolved by ID: %d, by label: %d, by submission_id: %d, "
+            "dropped: %d",
+            link_counts["id"],
+            link_counts["label"],
+            link_counts["submission_id"],
+            link_counts["dropped"],
         )
         if review_worklists.unreviewed_count:
             logger.warning(
@@ -158,11 +164,34 @@ def run_extraction(
     )
 
 
+def _encode_bioproject_links(links: tuple[BioProjectLink, ...]) -> str:
+    return json.dumps([list(link) for link in links], separators=(",", ":"))
+
+
+def _decode_bioproject_links(column: str) -> list[BioProjectLink]:
+    if not column:
+        return []
+    return [BioProjectLink(*fields) for fields in json.loads(column)]
+
+
+def _resolve_bioproject_link(
+    link: BioProjectLink, accession_by_bioproject_id: dict[str, str]
+) -> tuple[str, str]:
+    resolved = accession_by_bioproject_id.get(link.project_id, "")
+    if resolved:
+        return resolved, "id"
+    if link.label:
+        return link.label, "label"
+    if link.submission_id:
+        return link.submission_id, "submission_id"
+    return "", "dropped"
+
+
 def _write_resolved_rows(
     spool_path: Path,
     output_path: Path,
     accession_by_bioproject_id: dict[str, str],
-) -> None:
+) -> Counter[str]:
     with (
         spool_path.open(newline="", encoding="utf-8") as input_stream,
         output_path.open("w", newline="", encoding="utf-8") as output_stream,
@@ -176,13 +205,14 @@ def _write_resolved_rows(
             extrasaction="ignore",
         )
         writer.writeheader()
+        link_counts: Counter[str] = Counter()
         for row in reader:
-            project_ids = row["bioproject_id"].split("||") if row["bioproject_id"] else ()
-            row["bioproject_accession"] = "||".join(
-                sorted(
-                    accession_by_bioproject_id[project_id]
-                    for project_id in project_ids
-                    if project_id in accession_by_bioproject_id
-                )
-            )
+            accessions: set[str] = set()
+            for link in _decode_bioproject_links(row["bioproject_links"]):
+                accession, outcome = _resolve_bioproject_link(link, accession_by_bioproject_id)
+                link_counts[outcome] += 1
+                if accession:
+                    accessions.add(accession)
+            row["bioproject_accession"] = "||".join(sorted(accessions))
             writer.writerow(row)
+    return link_counts

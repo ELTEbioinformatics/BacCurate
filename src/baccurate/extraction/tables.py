@@ -23,10 +23,8 @@ COLUMNS = [
     "loc_matched_by",
 ] + [f"{target}_{kind}_orig" for target in EXTRACTION_TARGET_ORDER for kind in ("attr", "val")]
 
-# The numeric BioProject IDs a BioSample links to exist only to look up their accessions in the
-# BioProject XML, which happens after all BioSample rows are written to a temporary file. They
-# are written alongside the row but dropped from the published table.
-INTERMEDIATE_COLUMNS = ["bioproject_id", *COLUMNS]
+# Spool-only column for resolving BioProject accessions; dropped from final output.
+INTERMEDIATE_COLUMNS = ["bioproject_links", *COLUMNS]
 
 
 def extracted_metadata_row(
@@ -34,7 +32,7 @@ def extracted_metadata_row(
     accession: str,
     assignment: TaxonAssignment,
     ncbi_organism: str,
-    bioproject_id: str,
+    bioproject_links: str,
     bioproject_accession: str,
     decisions: Iterable[SelectionDecision],
 ) -> list[str] | None:
@@ -68,7 +66,7 @@ def extracted_metadata_row(
         return None
 
     extracted_metadata_values = [
-        bioproject_id,
+        bioproject_links,
         accession,
         bioproject_accession,
         *assignment.sequence_accessions,

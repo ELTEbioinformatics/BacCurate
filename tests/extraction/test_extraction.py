@@ -346,7 +346,7 @@ def test_extraction_writes_extracted_metadata_provenance(
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert len(rows) == 1
     assert rows[0]["bioproject_accession"] == "PRJNA1050647"
-    assert "bioproject_id" not in rows[0]
+    assert "bioproject_links" not in rows[0]
     assert rows[0]["sra_run_accessions"] == "SRR1||SRR2"
     assert rows[0]["genbank_assembly_accessions"] == "GCA_1.1"
     assert rows[0]["refseq_assembly_accessions"] == ""
@@ -364,7 +364,7 @@ def test_extraction_writes_extracted_metadata_provenance(
     assert snapshot_pair.bioproject.snapshot_id == "bioproject-test"
 
 
-def test_extraction_preserves_linked_project_sets_and_logs_unresolved_count(
+def test_extraction_preserves_linked_project_sets_and_logs_resolution_counts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -440,8 +440,82 @@ def test_extraction_preserves_linked_project_sets_and_logs_unresolved_count(
     assert not (tmp_path / "unresolved_bioproject_links.tsv").exists()
     assert "unresolved_bioproject_links" not in report.review_worklist_paths
     assert [
-        record.getMessage() for record in caplog.records if "BioProject IDs" in record.getMessage()
-    ] == ["Linked BioProject IDs without an accession in the BioProject XML: 2"]
+        record.getMessage() for record in caplog.records if "BioProject" in record.getMessage()
+    ] == [
+        "Linked BioProjects resolved by ID: 4, by label: 0, by submission_id: 0, dropped: 2",
+    ]
+
+
+def test_extraction_falls_back_to_link_attributes_for_unresolved_bioproject_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    paired_snapshots,
+) -> None:
+    snapshots = paired_snapshots
+    samples = "".join(
+        f"""
+  <BioSample accession="{accession}">
+    <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
+    <Links>{link}</Links>
+  </BioSample>"""
+        for accession, link in (
+            ("SAMN00000001", '<Link target="bioproject" label="PRJNA900">900</Link>'),
+            (
+                "SAMN00000002",
+                '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>',
+            ),
+            ("SAMN00000003", '<Link target="bioproject" label="PRJNA999">1</Link>'),
+            ("SAMN00000004", '<Link target="bioproject" label="unlabelled">7</Link>'),
+            (
+                "SAMN00000005",
+                '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>'
+                '<Link target="bioproject" label="299981" submission_id="PRJNA299981">0</Link>',
+            ),
+            ("SAMN00000006", '<Link target="bioproject" label="PRJNA800">2</Link>'),
+        )
+    )
+    snapshots.replace_contents(
+        biosample_xml=f"<BioSampleSet>{samples}</BioSampleSet>".encode(),
+        bioproject_xml=b"""\
+<PackageSet>
+  <Package><Project><Project><ProjectID><ArchiveID accession="PRJNA100" id="1" /></ProjectID>
+    <ProjectDescr><Title>First</Title></ProjectDescr></Project></Project></Package>
+  <Package><Project><Project><ProjectID><ArchiveID accession="not-an-accession" id="2" /></ProjectID>
+    <ProjectDescr><Title>Malformed accession</Title></ProjectDescr></Project></Project></Package>
+</PackageSet>
+""",
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = tmp_path / "biosample_index.tsv"
+    index.write_text(
+        "accession\ttaxon_biosample\n"
+        "SAMN00000001\tecoli\n"
+        "SAMN00000002\tecoli\n"
+        "SAMN00000003\tecoli\n"
+        "SAMN00000004\tecoli\n"
+        "SAMN00000005\tecoli\n"
+        "SAMN00000006\tecoli\n",
+        encoding="utf-8",
+    )
+    extracted = tmp_path / "link_attributes.tsv"
+
+    with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
+        run_extraction(output_path=extracted, index_path=index)
+
+    with extracted.open(newline="", encoding="utf-8") as stream:
+        rows = {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
+    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA900"
+    assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA299923"
+    assert rows["SAMN00000003"]["bioproject_accession"] == "PRJNA100"
+    assert rows["SAMN00000004"]["bioproject_accession"] == ""
+    assert rows["SAMN00000005"]["bioproject_accession"] == "PRJNA299923||PRJNA299981"
+    assert rows["SAMN00000006"]["bioproject_accession"] == "PRJNA800"
+    assert [
+        record.getMessage() for record in caplog.records if "BioProject" in record.getMessage()
+    ] == [
+        "Linked BioProjects resolved by ID: 1, by label: 2, by submission_id: 3, dropped: 1",
+    ]
 
 
 def test_equivalent_link_and_project_order_produces_byte_stable_data_artifacts(

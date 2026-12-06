@@ -7,11 +7,12 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from lxml import etree
 
 from baccurate.adapters.compressed_io import open_binary
+from baccurate.extraction.bioproject import well_formed_bioproject_accession
 from baccurate.extraction.selection import _normalize
 from baccurate.taxon_registry.species_label_matching import NA
 
@@ -21,6 +22,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 ROOT_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+
+class BioProjectLink(NamedTuple):
+    """label and submission_id are validated accessions, or empty."""
+
+    project_id: str
+    label: str
+    submission_id: str
 
 
 @dataclass(slots=True)
@@ -153,13 +162,22 @@ def parse_xml(
     return decisions
 
 
-def _extract_bioprojects(elem: etree._Element) -> tuple[str, ...]:
-    project_ids = {
-        link.text.strip()
-        for link in elem.findall("./Links/Link")
-        if link.get("target") == "bioproject" and link.text and link.text.strip()
-    }
-    return tuple(sorted(project_ids))
+def _extract_bioproject_links(elem: etree._Element) -> tuple[BioProjectLink, ...]:
+    links: set[BioProjectLink] = set()
+    for link in elem.findall("./Links/Link"):
+        if link.get("target") != "bioproject":
+            continue
+        project_id = (link.text or "").strip()
+        if not project_id:
+            continue
+        links.add(
+            BioProjectLink(
+                project_id=project_id,
+                label=well_formed_bioproject_accession(link.get("label")),
+                submission_id=well_formed_bioproject_accession(link.get("submission_id")),
+            )
+        )
+    return tuple(sorted(links))
 
 
 def _extract_organism_name(elem: etree._Element) -> str:
@@ -173,12 +191,12 @@ def process_biosample_xml(
     input_file: str | Path,
     evaluate_function: Callable[..., SelectionDecision],
     counters: SelectionCounters | None = None,
-) -> Iterator[tuple[str, list[SelectionDecision], tuple[str, ...], str]]:
-    """Yield accession, selection decisions, BioProjects, and organism name per record."""
+) -> Iterator[tuple[str, list[SelectionDecision], tuple[BioProjectLink, ...], str]]:
+    """Yield accession, selection decisions, BioProject links, and organism name per record."""
     for elem in iter_biosample_records(input_file):
         accession = elem.get("accession", "unknown")
 
-        bioprojects = _extract_bioprojects(elem)
+        bioproject_links = _extract_bioproject_links(elem)
         organism_name = _extract_organism_name(elem)
 
         decisions = parse_xml(
@@ -187,4 +205,4 @@ def process_biosample_xml(
             check_root_attributes=True,
             counters=counters,
         )
-        yield accession, decisions, bioprojects, organism_name
+        yield accession, decisions, bioproject_links, organism_name
