@@ -104,7 +104,11 @@ def _filter_sra(
     # NCBI free-text fields can exceed Python's 128 KiB default.
     csv.field_size_limit(2**31 - 1)
     snapshot_digest = hashlib.sha256()
-    reader = csv.DictReader(_hashed_lines(snapshot_path, snapshot_digest), delimiter="\t")
+    reader = csv.DictReader(
+        _hashed_lines(snapshot_path, snapshot_digest),
+        delimiter="\t",
+        quoting=csv.QUOTE_NONE,
+    )
 
     inclusion_checks = (
         ("Type != RUN", lambda row: row["Type"] == "RUN"),
@@ -160,7 +164,7 @@ def _filter_assembly(
     exclusions: Counter[str] = Counter(dict.fromkeys((reason for reason, _ in inclusion_checks), 0))
     accepted_rows = 0
     sequence_accessions_by_biosample: dict[str, set[str]] = defaultdict(set)
-    for row in csv.DictReader(lines, fieldnames=fieldnames, delimiter="\t"):
+    for row in csv.DictReader(lines, fieldnames=fieldnames, delimiter="\t", quoting=csv.QUOTE_NONE):
         for exclusion_reason, is_included in inclusion_checks:
             if not is_included(row):
                 exclusions[exclusion_reason] += 1
