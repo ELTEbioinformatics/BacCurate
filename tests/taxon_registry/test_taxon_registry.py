@@ -14,8 +14,8 @@ from baccurate.taxon_registry.registry import (
 )
 from baccurate.taxon_registry.species_label_matching import (
     NA,
+    atb_species_to_taxon_key,
     build_taxon_key_maps,
-    sylph_to_taxon_key,
 )
 
 
@@ -195,24 +195,24 @@ def test_species_label_mappings_use_the_supplied_registry() -> None:
         {
             "zeta": Taxon("zeta", "Zeta example", 30, "species"),
             "alpha": Taxon("alpha", "Alpha", 10, "genus"),
+            "klebsiella": Taxon("klebsiella", "Klebsiella", 570, "genus"),
         },
         {},
     )
     genus_map, species_map = build_taxon_key_maps(registry)
-
-    assert {
-        classification: sylph_to_taxon_key(classification, genus_map, species_map)
-        for classification in (
-            "Zeta example",
-            "Zeta example_A",
-            "Alpha species",
-            "Alpha_B species",
-            "Notatarget species",
-        )
-    } == {
+    expected = {
         "Zeta example": "zeta",
-        "Zeta example_A": "zeta",
+        "Zeta_A example": "zeta",
+        "Zeta example_A": NA,
         "Alpha species": "alpha",
         "Alpha_B species": "alpha",
+        "Alpha species_A": "alpha",
+        "Klebsiella pneumoniae": "klebsiella",
+        "Klebsiella africana": NA,
         "Notatarget species": NA,
+        "": NA,
     }
+
+    assert {
+        label: atb_species_to_taxon_key(label, genus_map, species_map) for label in expected
+    } == expected
