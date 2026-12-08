@@ -2,6 +2,8 @@
 
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -113,3 +115,23 @@ def configure_run_logging(log_path: Path, *, console_debug: bool) -> RunLogging:
         root_logger.addHandler(handler)
         package_logger.addHandler(handler)
     return state
+
+
+@contextmanager
+def script_logging(logger: logging.Logger, log_path: Path) -> Iterator[None]:
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    handlers = (
+        logging.FileHandler(log_path, encoding="utf-8"),
+        logging.StreamHandler(sys.stdout),
+    )
+    for handler in handlers:
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        yield
+    finally:
+        for handler in handlers:
+            handler.close()
+            logger.removeHandler(handler)

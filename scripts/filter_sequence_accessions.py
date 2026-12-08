@@ -7,12 +7,9 @@ GenBank Assembly, and RefSeq Assembly reports for records linked to those BioSam
 from __future__ import annotations
 
 import csv
-import gzip
 import hashlib
-import io
 import logging
 import os
-import sys
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
@@ -20,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.extraction.bioproject import well_formed_bioproject_accession
 from baccurate.paths import (
     DEFAULT_ATB_METADATA,
@@ -32,6 +30,7 @@ from baccurate.paths import (
 )
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.run.logging import script_logging
 
 log = logging.getLogger("filter_sequence_accessions")
 
@@ -221,11 +220,7 @@ def _write_intermediate(
     sequence_accession_column: str,
     sequence_accessions_by_biosample: dict[str, set[str]],
 ) -> None:
-    with (
-        path.open("wb") as raw_stream,
-        gzip.GzipFile(fileobj=raw_stream, mode="wb", filename="", mtime=0) as compressed,
-        io.TextIOWrapper(compressed, encoding="utf-8", newline="") as text_stream,
-    ):
+    with open_deterministic_gzip_text(path) as text_stream:
         writer = csv.writer(text_stream, delimiter="\t", lineterminator="\n")
         writer.writerow(("accession", sequence_accession_column))
         for biosample_accession in sorted(sequence_accessions_by_biosample):
@@ -376,26 +371,6 @@ BULK_REPORTS = {
 # --- Execution ---
 
 
-def _setup_logging() -> None:
-    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    file_handler = logging.FileHandler(
-        SEQUENCE_ACCESSIONS_DIR.parent / "filter_sequence_accessions.log",
-        encoding="utf-8",
-    )
-    stream_handler = logging.StreamHandler(sys.stdout)
-    for handler in (file_handler, stream_handler):
-        handler.setFormatter(formatter)
-        log.addHandler(handler)
-    log.setLevel(logging.INFO)
-    log.propagate = False
-
-
-def _close_logging() -> None:
-    for handler in log.handlers[:]:
-        handler.close()
-        log.removeHandler(handler)
-
-
 def main() -> int:
     """Filter all reports and write intermediate tables and snapshot manifests."""
     report_paths = {
@@ -404,46 +379,46 @@ def main() -> int:
         "refseq": REFSEQ_SNAPSHOT_PATH,
     }
     SEQUENCE_ACCESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    _setup_logging()
-    try:
-        for input_path in (
-            DEFAULT_ATB_METADATA,
-            *report_paths.values(),
-        ):
-            if not input_path.is_file():
-                raise FileNotFoundError(f"required input not found: {input_path}")
-        if not ID_LISTS_DIR.is_dir():
-            raise FileNotFoundError(f"required input directory not found: {ID_LISTS_DIR}")
-        taxon_key_biosample_accessions, taxon_key_tsv_paths = _load_taxon_key_biosample_accessions(
-            ID_LISTS_DIR
-        )
-        atb_biosample_accessions = _load_atb_biosample_accessions(DEFAULT_ATB_METADATA)
-        biosample_accessions = taxon_key_biosample_accessions | atb_biosample_accessions
-        log.info(
-            "ATB metadata: %s | sha256: %s", DEFAULT_ATB_METADATA, sha256_file(DEFAULT_ATB_METADATA)
-        )
-        for taxon_key_tsv_path in taxon_key_tsv_paths:
+    with script_logging(log, SEQUENCE_ACCESSIONS_DIR.parent / "filter_sequence_accessions.log"):
+        try:
+            for input_path in (
+                DEFAULT_ATB_METADATA,
+                *report_paths.values(),
+            ):
+                if not input_path.is_file():
+                    raise FileNotFoundError(f"required input not found: {input_path}")
+            if not ID_LISTS_DIR.is_dir():
+                raise FileNotFoundError(f"required input directory not found: {ID_LISTS_DIR}")
+            taxon_key_biosample_accessions, taxon_key_tsv_paths = (
+                _load_taxon_key_biosample_accessions(ID_LISTS_DIR)
+            )
+            atb_biosample_accessions = _load_atb_biosample_accessions(DEFAULT_ATB_METADATA)
+            biosample_accessions = taxon_key_biosample_accessions | atb_biosample_accessions
             log.info(
-                "taxon-key TSV: %s | sha256: %s",
-                taxon_key_tsv_path,
-                sha256_file(taxon_key_tsv_path),
+                "ATB metadata: %s | sha256: %s",
+                DEFAULT_ATB_METADATA,
+                sha256_file(DEFAULT_ATB_METADATA),
             )
-        log.info("BioSample accession filter set: %d", len(biosample_accessions))
-        for report_key, snapshot_path in report_paths.items():
-            retrieved_on = datetime.fromtimestamp(snapshot_path.stat().st_mtime, UTC).date()
-            log.info("%s retrieved_on: %s", BULK_REPORTS[report_key].label, retrieved_on)
-            _write_outputs(
-                report=BULK_REPORTS[report_key],
-                snapshot_path=snapshot_path,
-                output_dir=SEQUENCE_ACCESSIONS_DIR,
-                retrieved_on=retrieved_on,
-                biosample_accessions=biosample_accessions,
-            )
-    except (OSError, ValueError) as error:
-        log.error("filter failed: %s", error)
-        return 1
-    finally:
-        _close_logging()
+            for taxon_key_tsv_path in taxon_key_tsv_paths:
+                log.info(
+                    "taxon-key TSV: %s | sha256: %s",
+                    taxon_key_tsv_path,
+                    sha256_file(taxon_key_tsv_path),
+                )
+            log.info("BioSample accession filter set: %d", len(biosample_accessions))
+            for report_key, snapshot_path in report_paths.items():
+                retrieved_on = datetime.fromtimestamp(snapshot_path.stat().st_mtime, UTC).date()
+                log.info("%s retrieved_on: %s", BULK_REPORTS[report_key].label, retrieved_on)
+                _write_outputs(
+                    report=BULK_REPORTS[report_key],
+                    snapshot_path=snapshot_path,
+                    output_dir=SEQUENCE_ACCESSIONS_DIR,
+                    retrieved_on=retrieved_on,
+                    biosample_accessions=biosample_accessions,
+                )
+        except (OSError, ValueError) as error:
+            log.error("filter failed: %s", error)
+            return 1
     return 0
 
 
