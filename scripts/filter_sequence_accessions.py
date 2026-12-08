@@ -16,10 +16,11 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from baccurate.extraction.bioproject import well_formed_bioproject_accession
 from baccurate.paths import (
     DEFAULT_ATB_METADATA,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
@@ -39,16 +40,32 @@ log = logging.getLogger("filter_sequence_accessions")
 SRA_SNAPSHOT_PATH = RAW_DIR / "SRA_Accessions.tab"
 GENBANK_SNAPSHOT_PATH = RAW_DIR / "assembly_summary_genbank.txt"
 REFSEQ_SNAPSHOT_PATH = RAW_DIR / "assembly_summary_refseq.txt"
-SRA_REQUIRED_COLUMNS = {
-    "Accession",
-    "Status",
-    "Type",
-    "Visibility",
-    "Loaded",
-    "BioSample",
-    "ReplacedBy",
-}
-ASSEMBLY_REQUIRED_COLUMNS = {"assembly_accession", "version_status", "biosample"}
+SRA_SUBMISSION_PROJECT_TYPES = frozenset({"RUN", "EXPERIMENT"})
+MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
+
+
+@dataclass(slots=True)
+class _BioProjectAccessions:
+    accessions_by_biosample: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    rows_by_category: Counter[str] = field(default_factory=Counter)
+    malformed_values: int = 0
+
+    def observe(self, biosample_accession: str, value: str | None, row_category: str) -> None:
+        accession = well_formed_bioproject_accession(value)
+        if accession:
+            self.accessions_by_biosample[biosample_accession].add(accession)
+            self.rows_by_category[row_category] += 1
+        elif (value or "").strip().casefold() not in MISSING_REPORT_VALUES:
+            self.malformed_values += 1
+
+
+@dataclass(frozen=True, slots=True)
+class _FilterResult:
+    sequence_accessions_by_biosample: dict[str, set[str]]
+    bioprojects: _BioProjectAccessions
+    exclusions: Counter[str]
+    accepted_rows: int
+    snapshot_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +73,13 @@ class _BulkReport:
     """Configuration for filtering and writing one NCBI bulk report."""
 
     label: str
-    output_name: str
-    sequence_accession_column: str
+    sequence_table: tuple[str, str]
     manifest_path: Path
     snapshot_id_prefix: str
     provider: str
     url: str
-    filter_report: Callable[[Path, set[str]], tuple[dict[str, set[str]], Counter[str], int, str]]
+    filter_report: Callable[[Path, set[str], bool], _FilterResult]
+    bioproject_table: tuple[str, str] | None = None
 
 
 # --- Input loading ---
@@ -100,7 +117,8 @@ def _load_atb_biosample_accessions(metadata_path: Path) -> set[str]:
 def _filter_sra(
     snapshot_path: Path,
     biosample_accessions: set[str],
-) -> tuple[dict[str, set[str]], Counter[str], int, str]:
+    collect_bioprojects: bool,
+) -> _FilterResult:
     # NCBI free-text fields can exceed Python's 128 KiB default.
     csv.field_size_limit(2**31 - 1)
     snapshot_digest = hashlib.sha256()
@@ -125,7 +143,16 @@ def _filter_sra(
     exclusions: Counter[str] = Counter(dict.fromkeys((reason for reason, _ in inclusion_checks), 0))
     accepted_rows = 0
     sequence_accessions_by_biosample: dict[str, set[str]] = defaultdict(set)
+    bioprojects = _BioProjectAccessions()
     for row in reader:
+        if (
+            collect_bioprojects
+            and row["Type"] in SRA_SUBMISSION_PROJECT_TYPES
+            and row["BioSample"] in biosample_accessions
+        ):
+            bioprojects.observe(
+                row["BioSample"], row["BioProject"], f"{row['Type']}/{row['Status']}"
+            )
         for exclusion_reason, is_included in inclusion_checks:
             if not is_included(row):
                 exclusions[exclusion_reason] += 1
@@ -133,18 +160,20 @@ def _filter_sra(
         else:
             sequence_accessions_by_biosample[row["BioSample"]].add(row["Accession"])
             accepted_rows += 1
-    return (
-        sequence_accessions_by_biosample,
-        exclusions,
-        accepted_rows,
-        snapshot_digest.hexdigest(),
+    return _FilterResult(
+        sequence_accessions_by_biosample=sequence_accessions_by_biosample,
+        bioprojects=bioprojects,
+        exclusions=exclusions,
+        accepted_rows=accepted_rows,
+        snapshot_sha256=snapshot_digest.hexdigest(),
     )
 
 
 def _filter_assembly(
     snapshot_path: Path,
     biosample_accessions: set[str],
-) -> tuple[dict[str, set[str]], Counter[str], int, str]:
+    collect_bioprojects: bool,
+) -> _FilterResult:
     snapshot_digest = hashlib.sha256()
     lines = _hashed_lines(snapshot_path, snapshot_digest)
     for line in lines:
@@ -164,6 +193,7 @@ def _filter_assembly(
     exclusions: Counter[str] = Counter(dict.fromkeys((reason for reason, _ in inclusion_checks), 0))
     accepted_rows = 0
     sequence_accessions_by_biosample: dict[str, set[str]] = defaultdict(set)
+    bioprojects = _BioProjectAccessions()
     for row in csv.DictReader(lines, fieldnames=fieldnames, delimiter="\t", quoting=csv.QUOTE_NONE):
         for exclusion_reason, is_included in inclusion_checks:
             if not is_included(row):
@@ -172,11 +202,14 @@ def _filter_assembly(
         else:
             sequence_accessions_by_biosample[row["biosample"]].add(row["assembly_accession"])
             accepted_rows += 1
-    return (
-        sequence_accessions_by_biosample,
-        exclusions,
-        accepted_rows,
-        snapshot_digest.hexdigest(),
+            if collect_bioprojects:
+                bioprojects.observe(row["biosample"], row["bioproject"], row["version_status"])
+    return _FilterResult(
+        sequence_accessions_by_biosample=sequence_accessions_by_biosample,
+        bioprojects=bioprojects,
+        exclusions=exclusions,
+        accepted_rows=accepted_rows,
+        snapshot_sha256=snapshot_digest.hexdigest(),
     )
 
 
@@ -237,81 +270,104 @@ def _write_outputs(
     retrieved_on: date,
     biosample_accessions: set[str],
 ) -> None:
-    output_path = output_dir / report.output_name
     report.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_output = _temporary_path(output_dir, report.output_name)
-    temporary_manifest_path = _temporary_path(
-        report.manifest_path.parent, report.manifest_path.name
-    )
+    staged: list[tuple[Path, Path]] = []
     try:
-        sequence_accessions_by_biosample, exclusions, accepted_rows, snapshot_sha256 = (
-            report.filter_report(
-                snapshot_path,
-                biosample_accessions,
+        result = report.filter_report(
+            snapshot_path, biosample_accessions, bool(report.bioproject_table)
+        )
+        log.info(
+            "%s snapshot: %s | sha256: %s", report.label, snapshot_path, result.snapshot_sha256
+        )
+        log.info(
+            "%s exclusions: %s",
+            report.label,
+            " | ".join(f"{key}: {value}" for key, value in result.exclusions.items()),
+        )
+        log.info("%s accepted rows: %d", report.label, result.accepted_rows)
+        log.info(
+            "%s emitted BioSample accessions: %d",
+            report.label,
+            len(result.sequence_accessions_by_biosample),
+        )
+        tables = [(*report.sequence_table, result.sequence_accessions_by_biosample)]
+        if report.bioproject_table:
+            tables.append((*report.bioproject_table, result.bioprojects.accessions_by_biosample))
+            log.info(
+                "%s rows with a BioProject: %s",
+                report.label,
+                " | ".join(
+                    f"{key}: {value}"
+                    for key, value in sorted(result.bioprojects.rows_by_category.items())
+                ),
             )
+            log.info(
+                "%s malformed BioProject values: %d",
+                report.label,
+                result.bioprojects.malformed_values,
+            )
+            log.info(
+                "%s emitted BioProject BioSample accessions: %d",
+                report.label,
+                len(result.bioprojects.accessions_by_biosample),
+            )
+        for output_name, column, accessions_by_biosample in tables:
+            temporary_intermediate = _temporary_path(output_dir, output_name)
+            staged.append((temporary_intermediate, output_dir / output_name))
+            _write_intermediate(temporary_intermediate, column, accessions_by_biosample)
+            log.info(
+                "%s intermediate: %s | sha256: %s",
+                report.label,
+                output_dir / output_name,
+                sha256_file(temporary_intermediate),
+            )
+        temporary_manifest_path = _temporary_path(
+            report.manifest_path.parent, report.manifest_path.name
         )
-        _write_intermediate(
-            temporary_output,
-            report.sequence_accession_column,
-            sequence_accessions_by_biosample,
-        )
-        output_sha256 = sha256_file(temporary_output)
+        staged.append((temporary_manifest_path, report.manifest_path))
         _write_manifest(
             temporary_manifest_path,
             report,
             retrieved_on=retrieved_on,
             snapshot_path=snapshot_path,
-            snapshot_sha256=snapshot_sha256,
+            snapshot_sha256=result.snapshot_sha256,
         )
-        log.info("%s snapshot: %s | sha256: %s", report.label, snapshot_path, snapshot_sha256)
-        log.info(
-            "%s exclusions: %s",
-            report.label,
-            " | ".join(f"{key}: {value}" for key, value in exclusions.items()),
-        )
-        log.info("%s accepted rows: %d", report.label, accepted_rows)
-        log.info(
-            "%s emitted BioSample accessions: %d",
-            report.label,
-            len(sequence_accessions_by_biosample),
-        )
-        log.info("%s intermediate: %s | sha256: %s", report.label, output_path, output_sha256)
-        os.replace(temporary_output, output_path)
-        os.replace(temporary_manifest_path, report.manifest_path)
+        for temporary_path, output_path in staged:
+            os.replace(temporary_path, output_path)
     finally:
-        temporary_output.unlink(missing_ok=True)
-        temporary_manifest_path.unlink(missing_ok=True)
+        for temporary_path, _ in staged:
+            temporary_path.unlink(missing_ok=True)
 
 
 BULK_REPORTS = {
     "sra": _BulkReport(
         label="SRA",
-        output_name="sra_runs.tsv.gz",
-        sequence_accession_column="sra_run_accessions",
+        sequence_table=("sra_runs.tsv.gz", "sra_run_accessions"),
         manifest_path=DEFAULT_SRA_MANIFEST_PATH,
         snapshot_id_prefix="ncbi-sra-accessions",
         provider="NCBI SRA",
         url="https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/SRA_Accessions.tab",
         filter_report=_filter_sra,
+        bioproject_table=("sra_bioprojects.tsv.gz", "sra_bioproject_accessions"),
     ),
     "genbank": _BulkReport(
         label="GenBank",
-        output_name="genbank_assemblies.tsv.gz",
-        sequence_accession_column="genbank_assembly_accessions",
+        sequence_table=("genbank_assemblies.tsv.gz", "genbank_assembly_accessions"),
         manifest_path=DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
         snapshot_id_prefix="ncbi-assembly-summary-genbank",
         provider="NCBI Assembly",
         url="https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_genbank.txt",
         filter_report=_filter_assembly,
+        bioproject_table=("genbank_bioprojects.tsv.gz", "genbank_bioproject_accessions"),
     ),
     "refseq": _BulkReport(
         label="RefSeq",
-        output_name="refseq_assemblies.tsv.gz",
-        sequence_accession_column="refseq_assembly_accessions",
+        sequence_table=("refseq_assemblies.tsv.gz", "refseq_assembly_accessions"),
         manifest_path=DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
         snapshot_id_prefix="ncbi-assembly-summary-refseq",
         provider="NCBI Assembly",
         url="https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_refseq.txt",
+        # Skip bioprojects: RefSeq uses annotation project PRJNA224116.
         filter_report=_filter_assembly,
     ),
 }

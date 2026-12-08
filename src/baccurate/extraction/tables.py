@@ -23,7 +23,7 @@ COLUMNS = [
     "loc_matched_by",
 ] + [f"{target}_{kind}_orig" for target in EXTRACTION_TARGET_ORDER for kind in ("attr", "val")]
 
-# Spool-only column for resolving BioProject accessions; dropped from final output.
+# Spool-only; dropped from final output.
 INTERMEDIATE_COLUMNS = ["bioproject_links", *COLUMNS]
 
 

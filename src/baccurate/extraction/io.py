@@ -21,6 +21,10 @@ SEQUENCE_ACCESSION_COLUMNS = (
     "genbank_assembly_accessions",
     "refseq_assembly_accessions",
 )
+BIOPROJECT_ACCESSION_COLUMNS = (
+    "sra_bioproject_accessions",
+    "genbank_bioproject_accessions",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +37,7 @@ class TaxonAssignment:
     inclusion_route: InclusionRoute
     sequence_accessions: tuple[str, ...] = ("",) * len(SEQUENCE_ACCESSION_COLUMNS)
     sylph_species: str = NA
+    bioproject_accessions: tuple[str, ...] = ("",) * len(BIOPROJECT_ACCESSION_COLUMNS)
 
 
 def resolve_taxon_assignment(
@@ -47,10 +52,6 @@ def resolve_taxon_assignment(
     Prefers the sylph_species classification over the BioSample NCBI taxonomy key.
     Falls back to biosample_taxonomy when sylph_species does not name a registered taxon.
     """
-    sequence_accessions = tuple(
-        "" if (cell := (row.get(column) or "").strip()) in ("", NA) else cell.replace(",", "||")
-        for column in SEQUENCE_ACCESSION_COLUMNS
-    )
     sylph_species = (row.get("sylph_species") or "").strip() or NA
     atb_taxon_key = sylph_to_taxon_key(sylph_species, genus_map, species_map)
     biosample_taxon_key = (row.get("taxon_biosample") or "").strip()
@@ -60,7 +61,20 @@ def resolve_taxon_assignment(
     route: InclusionRoute = (
         "biosample_taxonomy" if taxon_key == biosample_taxon_key else "allthebacteria"
     )
-    return TaxonAssignment(taxon_key, route, sequence_accessions, sylph_species)
+    return TaxonAssignment(
+        taxon_key,
+        route,
+        _joined_accessions(row, SEQUENCE_ACCESSION_COLUMNS),
+        sylph_species,
+        _joined_accessions(row, BIOPROJECT_ACCESSION_COLUMNS),
+    )
+
+
+def _joined_accessions(row: Mapping[str, str | None], columns: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(
+        "" if (cell := (row.get(column) or "").strip()) in ("", NA) else cell.replace(",", "||")
+        for column in columns
+    )
 
 
 def load_taxon_map(
@@ -75,6 +89,9 @@ def load_taxon_map(
     assignment_by_biosample_accession: dict[str, TaxonAssignment] = {}
     with open_text(index_path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t")
+        missing = [c for c in BIOPROJECT_ACCESSION_COLUMNS if c not in (reader.fieldnames or ())]
+        if missing:
+            raise ValueError(f"{index_path}: index is missing column(s) {missing}")
         for row in reader:
             accession = (row.get("accession") or "").strip()
             assignment = resolve_taxon_assignment(

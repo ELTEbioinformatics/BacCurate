@@ -2,6 +2,7 @@
 
 import csv
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
@@ -52,14 +53,53 @@ def _configure_internal_paths(
     )
 
 
+def _write_index(
+    tmp_path: Path,
+    rows: Sequence[tuple[str, ...]] = (),
+    *,
+    columns: tuple[str, ...] = ("accession", "taxon_biosample"),
+) -> Path:
+    header = (*columns, "sra_bioproject_accessions", "genbank_bioproject_accessions")
+    lines = ["\t".join(header)]
+    for row in rows:
+        lines.append("\t".join((*row, *("NA",) * (len(header) - len(row)))))
+    index = tmp_path / "biosample_index.tsv"
+    index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return index
+
+
+def _biosample_xml(samples: Sequence[tuple[str, str]]) -> bytes:
+    body = "".join(
+        f'<BioSample accession="{accession}">'
+        '<Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>'
+        f"<Links>{links}</Links></BioSample>"
+        for accession, links in samples
+    )
+    return f"<BioSampleSet>{body}</BioSampleSet>".encode()
+
+
+def _bioproject_xml(*projects: tuple[str, str | None]) -> bytes:
+    packages = "".join(
+        f'<Package><ArchiveID id="{project_id}"'
+        + (f' accession="{accession}"' if accession is not None else "")
+        + " /></Package>"
+        for project_id, accession in projects
+    )
+    return f"<PackageSet>{packages}</PackageSet>".encode()
+
+
+def _read_rows(path: Path) -> dict[str, dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as stream:
+        return {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
+
+
 def test_extraction_uses_internal_snapshots_without_raw_arguments(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     paired_snapshots,
 ) -> None:
     snapshots = paired_snapshots
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text("accession\ttaxon_biosample\n", encoding="utf-8")
+    index = _write_index(tmp_path)
     _configure_internal_paths(monkeypatch, snapshots)
 
     report = run_extraction(
@@ -101,8 +141,7 @@ def test_extraction_report_carries_both_validated_source_identities(
 ) -> None:
     snapshots = paired_snapshots
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text("accession\ttaxon_biosample\n", encoding="utf-8")
+    index = _write_index(tmp_path)
 
     report = run_extraction(
         output_path=tmp_path / "extracted.tsv",
@@ -147,15 +186,16 @@ def test_extraction_reports_inclusion_routes_for_records_present_in_snapshot(
         bioproject_xml=b"<PackageSet />",
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\torganism_value\tsylph_species\n"
-        "taxonomy\tecoli\tEscherichia coli\tNA\n"
-        "atb\tNA\tNA\tEscherichia coli\n"
-        "reassigned\tefaecium\tEnterococcus faecium\tEscherichia coli\n"
-        "agreeing\tecoli\tEscherichia coli\tEscherichia coli\n"
-        "absent-from-snapshot\tNA\tNA\tEscherichia coli\n",
-        encoding="utf-8",
+    index = _write_index(
+        tmp_path,
+        [
+            ("taxonomy", "ecoli", "Escherichia coli", "NA"),
+            ("atb", "NA", "NA", "Escherichia coli"),
+            ("reassigned", "efaecium", "Enterococcus faecium", "Escherichia coli"),
+            ("agreeing", "ecoli", "Escherichia coli", "Escherichia coli"),
+            ("absent-from-snapshot", "NA", "NA", "Escherichia coli"),
+        ],
+        columns=("accession", "taxon_biosample", "organism_value", "sylph_species"),
     )
     extracted = tmp_path / "extracted.tsv"
 
@@ -170,8 +210,7 @@ def test_extraction_reports_inclusion_routes_for_records_present_in_snapshot(
         "biosample_taxonomy": 2,
         "allthebacteria": 2,
     }
-    with extracted.open(newline="", encoding="utf-8") as stream:
-        published = {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
+    published = _read_rows(extracted)
     assert published["reassigned"]["taxon_key"] == "ecoli"
     assert published["reassigned"]["ncbi_organism"] == "Enterococcus faecium"
     assert published["reassigned"]["sylph_species"] == "Escherichia coli"
@@ -216,8 +255,7 @@ def test_extraction_report_preserves_production_selection_review_counters(
         bioproject_xml=b"<PackageSet />",
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text("accession\ttaxon_biosample\n", encoding="utf-8")
+    index = _write_index(tmp_path)
 
     report = run_extraction(
         output_path=tmp_path / "extracted.tsv",
@@ -327,8 +365,9 @@ def test_extraction_writes_extracted_metadata_provenance(
     index = tmp_path / "biosample_index.tsv"
     index.write_text(
         "accession\ttaxon_biosample\tsra_run_accessions\t"
-        "genbank_assembly_accessions\trefseq_assembly_accessions\n"
-        "SAMN00000001\tecoli\tSRR1,SRR2\tGCA_1.1\tNA\n",
+        "genbank_assembly_accessions\trefseq_assembly_accessions\t"
+        "sra_bioproject_accessions\tgenbank_bioproject_accessions\n"
+        "SAMN00000001\tecoli\tSRR1,SRR2\tGCA_1.1\tNA\tNA\tNA\n",
         encoding="utf-8",
     )
     extracted = tmp_path / "custom_metadata.tsv"
@@ -371,68 +410,42 @@ def test_extraction_preserves_linked_project_sets_and_logs_resolution_counts(
     paired_snapshots,
 ) -> None:
     snapshots = paired_snapshots
-    samples = "".join(
-        f"""
-  <BioSample accession="{accession}">
-    <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
-    {links}
-  </BioSample>"""
-        for accession, links in (
+    samples_xml = _biosample_xml(
+        [
             (
                 "SAMN00000001",
-                '<Links><Link target="bioproject">3</Link><Link target="bioproject">2</Link>'
-                '<Link target="bioproject">2</Link><Link target="bioproject">1</Link></Links>',
+                '<Link target="bioproject">3</Link><Link target="bioproject">2</Link>'
+                '<Link target="bioproject">2</Link><Link target="bioproject">1</Link>',
             ),
             (
                 "SAMN00000002",
-                '<Links><Link target="bioproject">99</Link><Link target="bioproject">2</Link>'
-                '<Link target="bioproject">99</Link></Links>',
+                '<Link target="bioproject">99</Link><Link target="bioproject">2</Link>'
+                '<Link target="bioproject">99</Link>',
             ),
-            ("SAMN00000003", '<Links><Link target="bioproject">98</Link></Links>'),
+            ("SAMN00000003", '<Link target="bioproject">98</Link>'),
             ("SAMN00000004", ""),
-        )
+        ]
+    ).replace(
+        b"</BioSampleSet>",
+        b'<BioSample accession="SAMN00000005">'
+        b'<Links><Link target="bioproject">1</Link><Link target="bioproject">99</Link></Links>'
+        b"</BioSample></BioSampleSet>",
     )
-    samples += """
-  <BioSample accession="SAMN00000005">
-    <Links><Link target="bioproject">1</Link><Link target="bioproject">99</Link></Links>
-  </BioSample>"""
     snapshots.replace_contents(
-        biosample_xml=f"<BioSampleSet>{samples}</BioSampleSet>".encode(),
-        bioproject_xml=b"""\
-<PackageSet>
-  <Package><Project><Project><ProjectID><ArchiveID accession="PRJNA300" id="3" /></ProjectID>
-    <ProjectDescr><Title>Third</Title></ProjectDescr></Project></Project></Package>
-  <Package><Project><Project><ProjectID><ArchiveID accession="PRJNA100" id="1" /></ProjectID>
-    <ProjectDescr><Title>First</Title></ProjectDescr></Project></Project></Package>
-  <Package><Project><Project><ProjectID><ArchiveID accession="PRJNA200" id="2" /></ProjectID>
-    <ProjectDescr><Title>Second</Title></ProjectDescr></Project></Project></Package>
-  <Package><Project><Project><ProjectID><ArchiveID id="98" /></ProjectID>
-    <ProjectDescr><Title>Missing accession</Title></ProjectDescr></Project></Project></Package>
-</PackageSet>
-""",
+        biosample_xml=samples_xml,
+        bioproject_xml=_bioproject_xml(
+            ("3", "PRJNA300"), ("1", "PRJNA100"), ("2", "PRJNA200"), ("98", None)
+        ),
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\n"
-        "SAMN00000001\tecoli\n"
-        "SAMN00000002\tecoli\n"
-        "SAMN00000003\tecoli\n"
-        "SAMN00000004\tecoli\n"
-        "SAMN00000005\tecoli\n",
-        encoding="utf-8",
-    )
+    index = _write_index(tmp_path, [(f"SAMN0000000{i}", "ecoli") for i in range(1, 6)])
     extracted = tmp_path / "linked_sets.tsv"
 
     with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
-        report = run_extraction(
-            output_path=extracted,
-            index_path=index,
-        )
+        report = run_extraction(output_path=extracted, index_path=index)
 
-    with extracted.open(newline="", encoding="utf-8") as stream:
-        rows = {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
-    assert rows["SAMN00000001"]["bioproject_accession"] == ("PRJNA100||PRJNA200||PRJNA300")
+    rows = _read_rows(extracted)
+    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA100||PRJNA200||PRJNA300"
     assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA200"
     assert rows["SAMN00000003"]["bioproject_accession"] == ""
     assert rows["SAMN00000004"]["bioproject_accession"] == ""
@@ -440,7 +453,9 @@ def test_extraction_preserves_linked_project_sets_and_logs_resolution_counts(
     assert not (tmp_path / "unresolved_bioproject_links.tsv").exists()
     assert "unresolved_bioproject_links" not in report.review_worklist_paths
     assert [
-        record.getMessage() for record in caplog.records if "BioProject" in record.getMessage()
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Linked BioProjects")
     ] == [
         "Linked BioProjects resolved by ID: 4, by label: 0, by submission_id: 0, dropped: 2",
     ]
@@ -453,58 +468,34 @@ def test_extraction_falls_back_to_link_attributes_for_unresolved_bioproject_ids(
     paired_snapshots,
 ) -> None:
     snapshots = paired_snapshots
-    samples = "".join(
-        f"""
-  <BioSample accession="{accession}">
-    <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
-    <Links>{link}</Links>
-  </BioSample>"""
-        for accession, link in (
-            ("SAMN00000001", '<Link target="bioproject" label="PRJNA900">900</Link>'),
-            (
-                "SAMN00000002",
-                '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>',
-            ),
-            ("SAMN00000003", '<Link target="bioproject" label="PRJNA999">1</Link>'),
-            ("SAMN00000004", '<Link target="bioproject" label="unlabelled">7</Link>'),
-            (
-                "SAMN00000005",
-                '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>'
-                '<Link target="bioproject" label="299981" submission_id="PRJNA299981">0</Link>',
-            ),
-            ("SAMN00000006", '<Link target="bioproject" label="PRJNA800">2</Link>'),
-        )
-    )
     snapshots.replace_contents(
-        biosample_xml=f"<BioSampleSet>{samples}</BioSampleSet>".encode(),
-        bioproject_xml=b"""\
-<PackageSet>
-  <Package><Project><Project><ProjectID><ArchiveID accession="PRJNA100" id="1" /></ProjectID>
-    <ProjectDescr><Title>First</Title></ProjectDescr></Project></Project></Package>
-  <Package><Project><Project><ProjectID><ArchiveID accession="not-an-accession" id="2" /></ProjectID>
-    <ProjectDescr><Title>Malformed accession</Title></ProjectDescr></Project></Project></Package>
-</PackageSet>
-""",
+        biosample_xml=_biosample_xml(
+            [
+                ("SAMN00000001", '<Link target="bioproject" label="PRJNA900">900</Link>'),
+                (
+                    "SAMN00000002",
+                    '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>',
+                ),
+                ("SAMN00000003", '<Link target="bioproject" label="PRJNA999">1</Link>'),
+                ("SAMN00000004", '<Link target="bioproject" label="unlabelled">7</Link>'),
+                (
+                    "SAMN00000005",
+                    '<Link target="bioproject" label="299923" submission_id="PRJNA299923">0</Link>'
+                    '<Link target="bioproject" label="299981" submission_id="PRJNA299981">0</Link>',
+                ),
+                ("SAMN00000006", '<Link target="bioproject" label="PRJNA800">2</Link>'),
+            ]
+        ),
+        bioproject_xml=_bioproject_xml(("1", "PRJNA100"), ("2", "not-an-accession")),
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\n"
-        "SAMN00000001\tecoli\n"
-        "SAMN00000002\tecoli\n"
-        "SAMN00000003\tecoli\n"
-        "SAMN00000004\tecoli\n"
-        "SAMN00000005\tecoli\n"
-        "SAMN00000006\tecoli\n",
-        encoding="utf-8",
-    )
+    index = _write_index(tmp_path, [(f"SAMN0000000{i}", "ecoli") for i in range(1, 7)])
     extracted = tmp_path / "link_attributes.tsv"
 
     with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
         run_extraction(output_path=extracted, index_path=index)
 
-    with extracted.open(newline="", encoding="utf-8") as stream:
-        rows = {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
+    rows = _read_rows(extracted)
     assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA900"
     assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA299923"
     assert rows["SAMN00000003"]["bioproject_accession"] == "PRJNA100"
@@ -512,9 +503,120 @@ def test_extraction_falls_back_to_link_attributes_for_unresolved_bioproject_ids(
     assert rows["SAMN00000005"]["bioproject_accession"] == "PRJNA299923||PRJNA299981"
     assert rows["SAMN00000006"]["bioproject_accession"] == "PRJNA800"
     assert [
-        record.getMessage() for record in caplog.records if "BioProject" in record.getMessage()
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Linked BioProjects")
     ] == [
         "Linked BioProjects resolved by ID: 1, by label: 2, by submission_id: 3, dropped: 1",
+    ]
+
+
+def test_extraction_publishes_bulk_report_projects_beside_the_linked_ones(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    paired_snapshots,
+) -> None:
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=_biosample_xml(
+            [
+                ("SAMN00000001", '<Link target="bioproject">1</Link>'),
+                ("SAMN00000002", '<Link target="bioproject">1</Link>'),
+                ("SAMEA00000003", ""),
+                ("SAMEA00000004", ""),
+                ("SAMD00000005", ""),
+                ("SAMN00000006", '<Link target="bioproject">1</Link>'),
+            ]
+        ),
+        bioproject_xml=_bioproject_xml(
+            ("1", "PRJNA100"), ("2", "PRJNA200"), ("3", "PRJEB300"), ("9", "PRJNA900")
+        ),
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = _write_index(
+        tmp_path,
+        [
+            ("SAMN00000001", "ecoli", "PRJNA200,PRJEB300", "NA"),
+            ("SAMN00000002", "ecoli", "NA", "PRJNA900"),
+            ("SAMEA00000003", "ecoli", "PRJEB300", "PRJNA900"),
+            ("SAMEA00000004", "ecoli", "NA", "PRJNA900"),
+            ("SAMD00000005", "ecoli"),
+            ("SAMN00000006", "ecoli", "PRJNA100", "NA"),
+        ],
+    )
+    extracted = tmp_path / "submission_projects.tsv"
+
+    with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
+        run_extraction(output_path=extracted, index_path=index)
+
+    rows = _read_rows(extracted)
+    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJEB300||PRJNA100||PRJNA200"
+    assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA100"
+    assert rows["SAMEA00000003"]["bioproject_accession"] == "PRJEB300"
+    assert rows["SAMEA00000004"]["bioproject_accession"] == "PRJNA900"
+    assert rows["SAMD00000005"]["bioproject_accession"] == ""
+    assert rows["SAMN00000006"]["bioproject_accession"] == "PRJNA100"
+    assert "sra_bioproject_accessions" not in rows["SAMN00000001"]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("BioProject route")
+    ] == [
+        "BioProject route xml only: SAMN: 2, SAMEA: 0, SAMD: 0, other: 0",
+        "BioProject route xml plus runs: SAMN: 1, SAMEA: 0, SAMD: 0, other: 0",
+        "BioProject route runs only: SAMN: 0, SAMEA: 1, SAMD: 0, other: 0",
+        "BioProject route genbank fallback: SAMN: 0, SAMEA: 1, SAMD: 0, other: 0",
+        "BioProject route empty: SAMN: 0, SAMEA: 0, SAMD: 1, other: 0",
+    ]
+
+
+def test_extraction_counts_published_projects_the_snapshot_lacks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    paired_snapshots,
+) -> None:
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=_biosample_xml(
+            [
+                ("SAMN00000001", ""),
+                ("SAMN00000002", ""),
+                ("SAMN00000003", ""),
+                ("SAMN00000004", '<Link target="bioproject">1</Link>'),
+                ("SAMN00000005", '<Link target="bioproject" label="PRJNA555">5</Link>'),
+                ("SAMN00000006", ""),
+            ]
+        ),
+        bioproject_xml=_bioproject_xml(("1", "PRJNA100")),
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = _write_index(
+        tmp_path,
+        [
+            ("SAMN00000001", "ecoli", "PRJNA777", "NA"),
+            ("SAMN00000002", "ecoli", "PRJNA100", "NA"),
+            ("SAMN00000003", "ecoli", "NA", "PRJNA888"),
+            ("SAMN00000004", "ecoli", "NA", "PRJNA999"),
+            ("SAMN00000005", "ecoli"),
+            ("SAMN00000006", "ecoli", "PRJNA777", "NA"),
+        ],
+    )
+    extracted = tmp_path / "absent_projects.tsv"
+
+    with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
+        run_extraction(output_path=extracted, index_path=index)
+
+    rows = _read_rows(extracted)
+    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA777"
+    assert rows["SAMN00000003"]["bioproject_accession"] == "PRJNA888"
+    assert rows["SAMN00000004"]["bioproject_accession"] == "PRJNA100"
+    assert rows["SAMN00000005"]["bioproject_accession"] == "PRJNA555"
+    assert [
+        record.getMessage() for record in caplog.records if "absent from" in record.getMessage()
+    ] == [
+        "Published BioProjects absent from the BioProject snapshot: 3, on 4 records",
     ]
 
 
@@ -525,11 +627,7 @@ def test_equivalent_link_and_project_order_produces_byte_stable_data_artifacts(
 ) -> None:
     snapshots = paired_snapshots
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\nSAMN00000001\tecoli\n",
-        encoding="utf-8",
-    )
+    index = _write_index(tmp_path, [("SAMN00000001", "ecoli")])
     sample_template = """\
 <BioSampleSet><BioSample accession="SAMN00000001">
   <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
@@ -592,11 +690,7 @@ def test_extraction_flags_how_each_location_pair_matched(
         bioproject_xml=b"<PackageSet />",
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\nmatched\tecoli\n",
-        encoding="utf-8",
-    )
+    index = _write_index(tmp_path, [("matched", "ecoli")])
     extracted = tmp_path / "extracted.tsv"
 
     run_extraction(output_path=extracted, index_path=index)

@@ -4,6 +4,8 @@ Builds the index from:
   - accessions in data/raw/id_lists/<taxon_key>.tsv (created by
     parse_biosample_xml.py). Supplies taxon_biosample and organism_value.
   - accessions in the ATB metadata. Supplies sylph_species and osf_tarball_filename.
+  - data/raw/sequence_accessions/ (from filter_sequence_accessions.py): run,
+    assembly, and BioProject columns.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ SEQUENCE_ACCESSION_INTERMEDIATES = (
     ("sra_runs.tsv.gz", "sra_run_accessions"),
     ("genbank_assemblies.tsv.gz", "genbank_assembly_accessions"),
     ("refseq_assemblies.tsv.gz", "refseq_assembly_accessions"),
+    ("sra_bioprojects.tsv.gz", "sra_bioproject_accessions"),
+    ("genbank_bioprojects.tsv.gz", "genbank_bioproject_accessions"),
 )
 COLUMNS = [
     "accession",
@@ -45,9 +49,7 @@ COLUMNS = [
     "taxid",
     "organism_value",
     "osf_tarball_filename",
-    "sra_run_accessions",
-    "genbank_assembly_accessions",
-    "refseq_assembly_accessions",
+    *(column for _, column in SEQUENCE_ACCESSION_INTERMEDIATES),
 ]
 
 
@@ -105,24 +107,19 @@ def load_taxonomy_branch(
 def load_biosample_linked_accession_column(
     directory: Path,
     filename: str,
-    sequence_accession_column: str,
+    accession_column: str,
 ) -> pd.Series:
-    """Load one filtered SRA run or genome assembly accession column.
-
-    Require the expected ordered columns, non-empty values, and one row per BioSample accession.
-    Return the accession column indexed by BioSample accession.
-    """
     path = directory / filename
     intermediate_table = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
-    expected_columns = ["accession", sequence_accession_column]
+    expected_columns = ["accession", accession_column]
     if list(intermediate_table.columns) != expected_columns:
         raise ValueError(f"{path}: expected ordered columns {expected_columns}")
     if intermediate_table[expected_columns].eq("").any(axis=None):
         raise ValueError(f"{path}: missing values are not allowed")
     if intermediate_table["accession"].duplicated().any():
         raise ValueError(f"{path}: duplicate BioSample accession")
-    log.info("sequence intermediate: %s | sha256: %s", path, sha256_file(path))
-    return intermediate_table.set_index("accession")[sequence_accession_column]
+    log.info("sequence_accessions intermediate: %s | sha256: %s", path, sha256_file(path))
+    return intermediate_table.set_index("accession")[accession_column]
 
 
 def setup_logging(out_dir: Path) -> None:

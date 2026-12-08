@@ -12,7 +12,7 @@ from pathlib import Path
 
 from baccurate import paths
 from baccurate.extraction.bioproject import resolve_bioproject_accessions
-from baccurate.extraction.io import InclusionRoute, load_taxon_map
+from baccurate.extraction.io import InclusionRoute, TaxonAssignment, load_taxon_map
 from baccurate.extraction.manual_review import ReviewWorklists
 from baccurate.extraction.selection import SelectionConfig
 from baccurate.extraction.tables import COLUMNS, INTERMEDIATE_COLUMNS, extracted_metadata_row
@@ -25,6 +25,10 @@ from baccurate.provenance.snapshot_manifest import validate_snapshot_pair
 from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
 logger = logging.getLogger(__name__)
+
+BIOSAMPLE_ACCESSION_PREFIXES = ("SAMN", "SAMEA", "SAMD")
+UNKNOWN_ACCESSION_PREFIX = "other"
+PROJECT_ROUTES = ("xml only", "xml plus runs", "runs only", "genbank fallback", "empty")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +76,7 @@ def run_extraction(
     extracted_record_count = 0
     inclusion_route_counts: Counter[InclusionRoute] = Counter()
     linked_project_ids: set[str] = set()
+    expected_project_accessions: set[str] = set()
 
     with tempfile.TemporaryDirectory(
         prefix=f".{output_path.stem}-", dir=output_path.parent
@@ -107,13 +112,26 @@ def run_extraction(
                     extracted_record_count += 1
                     inclusion_route_counts[assignment.inclusion_route] += 1
                     linked_project_ids.update(link.project_id for link in bioproject_links)
+                    expected_project_accessions.update(
+                        accession
+                        for link in bioproject_links
+                        for accession in (link.label, link.submission_id)
+                        if accession
+                    )
+                    for cell in assignment.bioproject_accessions:
+                        expected_project_accessions.update(_split_projects(cell))
 
-        accession_by_bioproject_id = resolve_bioproject_accessions(
+        accession_by_bioproject_id, absent_project_accessions = resolve_bioproject_accessions(
             paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
             linked_project_ids,
+            expected_project_accessions,
         )
-        link_counts = _write_resolved_rows(
-            spool_path, temporary_output_path, accession_by_bioproject_id
+        _write_resolved_rows(
+            spool_path,
+            temporary_output_path,
+            taxon_assignment_by_accession,
+            accession_by_bioproject_id,
+            absent_project_accessions,
         )
 
         provenance = ExtractedMetadataProvenance.create(
@@ -124,14 +142,6 @@ def run_extraction(
         provenance.write(temporary_provenance_path)
 
         review_worklist_paths = review_worklists.write(output_path.parent)
-        logger.info(
-            "Linked BioProjects resolved by ID: %d, by label: %d, by submission_id: %d, "
-            "dropped: %d",
-            link_counts["id"],
-            link_counts["label"],
-            link_counts["submission_id"],
-            link_counts["dropped"],
-        )
         if review_worklists.unreviewed_count:
             logger.warning(
                 "Unreviewed metadata attributes were excluded. See unreviewed_attributes.tsv"
@@ -187,11 +197,24 @@ def _resolve_bioproject_link(
     return "", "dropped"
 
 
+def _split_projects(cell: str) -> set[str]:
+    return {project for project in cell.split("||") if project}
+
+
+def _accession_prefix(accession: str) -> str:
+    return next(
+        (prefix for prefix in BIOSAMPLE_ACCESSION_PREFIXES if accession.startswith(prefix)),
+        UNKNOWN_ACCESSION_PREFIX,
+    )
+
+
 def _write_resolved_rows(
     spool_path: Path,
     output_path: Path,
+    assignments: dict[str, TaxonAssignment],
     accession_by_bioproject_id: dict[str, str],
-) -> Counter[str]:
+    absent_project_accessions: frozenset[str],
+) -> None:
     with (
         spool_path.open(newline="", encoding="utf-8") as input_stream,
         output_path.open("w", newline="", encoding="utf-8") as output_stream,
@@ -205,14 +228,51 @@ def _write_resolved_rows(
             extrasaction="ignore",
         )
         writer.writeheader()
-        link_counts: Counter[str] = Counter()
+        link_outcomes: Counter[str] = Counter()
+        routes: Counter[tuple[str, str]] = Counter()
+        absent_projects: set[str] = set()
+        records_with_absent_projects = 0
         for row in reader:
-            accessions: set[str] = set()
+            linked_projects: set[str] = set()
             for link in _decode_bioproject_links(row["bioproject_links"]):
                 accession, outcome = _resolve_bioproject_link(link, accession_by_bioproject_id)
-                link_counts[outcome] += 1
+                link_outcomes[outcome] += 1
                 if accession:
-                    accessions.add(accession)
-            row["bioproject_accession"] = "||".join(sorted(accessions))
+                    linked_projects.add(accession)
+            run_projects, assembly_projects = map(
+                _split_projects, assignments[row["accession"]].bioproject_accessions
+            )
+            submission_projects = linked_projects | run_projects or assembly_projects
+            if linked_projects:
+                route = "xml plus runs" if run_projects - linked_projects else "xml only"
+            elif run_projects:
+                route = "runs only"
+            else:
+                route = "genbank fallback" if assembly_projects else "empty"
+            routes[route, _accession_prefix(row["accession"])] += 1
+            if absent := submission_projects & absent_project_accessions:
+                absent_projects.update(absent)
+                records_with_absent_projects += 1
+            row["bioproject_accession"] = "||".join(sorted(submission_projects))
             writer.writerow(row)
-    return link_counts
+    logger.info(
+        "Linked BioProjects resolved by ID: %d, by label: %d, by submission_id: %d, dropped: %d",
+        link_outcomes["id"],
+        link_outcomes["label"],
+        link_outcomes["submission_id"],
+        link_outcomes["dropped"],
+    )
+    for route in PROJECT_ROUTES:
+        logger.info(
+            "BioProject route %s: %s",
+            route,
+            ", ".join(
+                f"{prefix}: {routes[route, prefix]}"
+                for prefix in (*BIOSAMPLE_ACCESSION_PREFIXES, UNKNOWN_ACCESSION_PREFIX)
+            ),
+        )
+    logger.info(
+        "Published BioProjects absent from the BioProject snapshot: %d, on %d records",
+        len(absent_projects),
+        records_with_absent_projects,
+    )
