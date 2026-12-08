@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import os
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
@@ -12,17 +12,12 @@ import pytest
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "build_atb_metadata.py"
 _HEADER = ["sample_accession", "scientific_name", "sylph_species", "HQ"]
 
 
 @pytest.fixture(scope="module")
-def build_atb_metadata() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("build_atb_metadata", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def build_atb_metadata(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("build_atb_metadata")
 
 
 def _write_species_calls(path: Path, header: list[str], rows: list[list[str]]) -> Path:

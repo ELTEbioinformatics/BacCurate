@@ -3,26 +3,19 @@
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import duckdb
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "publish_dataset.py"
-
 
 @pytest.fixture(scope="module")
-def publish_dataset() -> ModuleType:
-    """Load the publish script as a module, the same way the command line runs it."""
-    spec = importlib.util.spec_from_file_location("publish_dataset", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def publish_dataset(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("publish_dataset")
 
 
 def test_publish_writes_and_logs_only_the_served_files(
