@@ -10,8 +10,8 @@ from baccurate.adapters.compressed_io import open_text
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import (
     NA,
+    atb_species_to_taxon_key,
     build_taxon_key_maps,
-    sylph_to_taxon_key,
 )
 
 InclusionRoute = Literal["biosample_taxonomy", "allthebacteria"]
@@ -53,7 +53,7 @@ def resolve_taxon_assignment(
     Falls back to biosample_taxonomy when sylph_species does not name a registered taxon.
     """
     sylph_species = (row.get("sylph_species") or "").strip() or NA
-    atb_taxon_key = sylph_to_taxon_key(sylph_species, genus_map, species_map)
+    atb_taxon_key = atb_species_to_taxon_key(sylph_species, genus_map, species_map)
     biosample_taxon_key = (row.get("taxon_biosample") or "").strip()
     taxon_key = atb_taxon_key if atb_taxon_key in registered_taxon_keys else biosample_taxon_key
     if taxon_key not in registered_taxon_keys:
