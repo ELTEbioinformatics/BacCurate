@@ -4,18 +4,22 @@ This folder contains immutable pipeline inputs.
 - `biosamples.xml.gz` - Filtered [BioSample XML metadata](https://ftp.ncbi.nlm.nih.gov/biosample/)
   streamed directly by the pipeline.
 
-- `biosample_index.tsv.gz` - Contains one row for each BioSample accession that the NCBI
-  taxonomy queries or the 2025-05 AllTheBacteria release names. Its columns are:
+- `biosample_index.tsv.gz` - Contains one row for each BioSample accession selected by the NCBI
+  taxonomy queries or mapped to a registered taxon in the 2025-05 AllTheBacteria release. Its
+  columns are:
   - `accession` - Pipeline-wide join key.
   - `taxon_biosample` - Taxon key from the BioSample `Organism`, or `NA` for records that
     appear only through AllTheBacteria.
-  - `sylph_species` - Raw GTDB-style classification label from AllTheBacteria. `NA` when
-    AllTheBacteria does not include the accession.
-  - `taxid` - NCBI Taxonomy ID from the BioSample `Organism` field, or `NA` for records that appear 
+  - `in_atb` - `true` if the BioSample accession is present in the 2025-05 AllTheBacteria release,
+    `false` otherwise.
+  - `atb_species` - Raw GTDB-style classification label from AllTheBacteria 2025-05, or `NA` when
+    the accession is absent from AllTheBacteria or has an `"unknown"` species call.
+  - `atb_hq` - AllTheBacteria high-quality assembly flag (`true` or `false`), or `NA` when the
+    accession is absent from AllTheBacteria.
+  - `taxid` - NCBI Taxonomy ID from the BioSample `Organism` field, or `NA` for records that appear
     only through AllTheBacteria.
   - `organism_value` - Unchanged BioSample `Organism` value, or `NA` for records that appear only
     through AllTheBacteria.
-  - `osf_tarball_filename` - AllTheBacteria assembly tarball filename, or `NA`.
   - `sra_run_accessions` - SRA run accessions joined with `,`, or `NA`.
   - `genbank_assembly_accessions` - Genome assembly accessions joined with `,`, or
     `NA`.
@@ -25,6 +29,13 @@ This folder contains immutable pipeline inputs.
     experiment rows, joined with `,`, or `NA`.
   - `genbank_bioproject_accessions` - Submission BioProject accessions of the GenBank
     genome assemblies, joined with `,`, or `NA`.
+
+- `atb_2025-05/species_calls.tsv.gz` - Upstream AllTheBacteria 2025-05 species calls snapshot
+  (`Aggregated/Latest_2025-05/species_calls.tsv.gz`).
+
+- `atb_2025-05.tsv.gz` - Normalized AllTheBacteria 2025-05 metadata table (`accession`,
+  `atb_species`, `atb_hq`), generated from `atb_2025-05/species_calls.tsv.gz` with
+  `scripts/build_atb_metadata.py`.
 
 - `id_lists/` - One `<taxon_key>.tsv` per NCBI taxonomy query, written by
   `scripts/parse_biosample_xml.py`. Its `manifest.tsv` records the taxon keys and their
