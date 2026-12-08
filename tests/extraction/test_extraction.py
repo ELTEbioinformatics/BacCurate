@@ -12,6 +12,7 @@ import pytest
 import baccurate.extraction as extraction
 from baccurate import paths
 from baccurate.extraction import (
+    SEQUENCE_ACCESSION_COLUMNS,
     ExtractionReport,
     SelectionConfig,
 )
@@ -59,10 +60,16 @@ def _write_index(
     *,
     columns: tuple[str, ...] = ("accession", "taxon_biosample"),
 ) -> Path:
-    header = (*columns, "sra_bioproject_accessions", "genbank_bioproject_accessions")
+    header = (
+        *columns,
+        "sra_bioproject_accessions",
+        "genbank_bioproject_accessions",
+        *(column for column in ("in_atb", "atb_species") if column not in columns),
+    )
     lines = ["\t".join(header)]
     for row in rows:
-        lines.append("\t".join((*row, *("NA",) * (len(header) - len(row)))))
+        padding = ("false" if column == "in_atb" else "NA" for column in header[len(row) :])
+        lines.append("\t".join((*row, *padding)))
     index = tmp_path / "biosample_index.tsv"
     index.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return index
@@ -189,13 +196,13 @@ def test_extraction_reports_inclusion_routes_for_records_present_in_snapshot(
     index = _write_index(
         tmp_path,
         [
-            ("taxonomy", "ecoli", "Escherichia coli", "NA"),
-            ("atb", "NA", "NA", "Escherichia coli"),
-            ("reassigned", "efaecium", "Enterococcus faecium", "Escherichia coli"),
-            ("agreeing", "ecoli", "Escherichia coli", "Escherichia coli"),
-            ("absent-from-snapshot", "NA", "NA", "Escherichia coli"),
+            ("taxonomy", "ecoli", "Escherichia coli", "false", "NA"),
+            ("atb", "NA", "NA", "true", "Escherichia coli"),
+            ("reassigned", "efaecium", "Enterococcus faecium", "true", "Escherichia coli"),
+            ("agreeing", "ecoli", "Escherichia coli", "true", "Escherichia coli"),
+            ("absent-from-snapshot", "NA", "NA", "true", "Escherichia coli"),
         ],
-        columns=("accession", "taxon_biosample", "organism_value", "sylph_species"),
+        columns=("accession", "taxon_biosample", "organism_value", "in_atb", "atb_species"),
     )
     extracted = tmp_path / "extracted.tsv"
 
@@ -213,8 +220,10 @@ def test_extraction_reports_inclusion_routes_for_records_present_in_snapshot(
     published = _read_rows(extracted)
     assert published["reassigned"]["taxon_key"] == "ecoli"
     assert published["reassigned"]["ncbi_organism"] == "Enterococcus faecium"
-    assert published["reassigned"]["sylph_species"] == "Escherichia coli"
-    assert published["taxonomy"]["sylph_species"] == "NA"
+    assert published["reassigned"]["in_atb"] == "true"
+    assert published["reassigned"]["atb_species"] == "Escherichia coli"
+    assert published["taxonomy"]["in_atb"] == "false"
+    assert published["taxonomy"]["atb_species"] == "NA"
     assert published["atb"]["ncbi_organism"] == "Escherichia coli O157"
     assert published["agreeing"]["ncbi_organism"] == "NA"
 
@@ -362,13 +371,10 @@ def test_extraction_writes_extracted_metadata_provenance(
         bioproject_xml=bioproject_xml,
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = tmp_path / "biosample_index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\tsra_run_accessions\t"
-        "genbank_assembly_accessions\trefseq_assembly_accessions\t"
-        "sra_bioproject_accessions\tgenbank_bioproject_accessions\n"
-        "SAMN00000001\tecoli\tSRR1,SRR2\tGCA_1.1\tNA\tNA\tNA\n",
-        encoding="utf-8",
+    index = _write_index(
+        tmp_path,
+        [("SAMN00000001", "ecoli", "SRR1,SRR2", "GCA_1.1")],
+        columns=("accession", "taxon_biosample", *SEQUENCE_ACCESSION_COLUMNS),
     )
     extracted = tmp_path / "custom_metadata.tsv"
 

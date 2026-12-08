@@ -58,6 +58,7 @@ SCALAR_TYPES = {
     "loc_latitude": "DOUBLE",
     "loc_longitude": "DOUBLE",
     "host_taxid": "INTEGER",
+    "in_atb": "BOOLEAN",
 }
 
 PUBLISHED_NAMES = {

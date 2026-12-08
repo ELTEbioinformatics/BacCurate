@@ -10,7 +10,12 @@ from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_text
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
-from baccurate.extraction import SelectionConfig, resolve_taxon_assignment
+from baccurate.extraction import (
+    ATB_COLUMNS,
+    SelectionConfig,
+    require_index_columns,
+    resolve_taxon_assignment,
+)
 from baccurate.paths import (
     CONFIG_DIR,
     DEFAULT_BIOPROJECT_MANIFEST_PATH,
@@ -78,6 +83,7 @@ def _discover_taxa(
     found = set()
     with open_text(index_path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t")
+        require_index_columns(index_path, reader.fieldnames, ATB_COLUMNS)
         for row in reader:
             assignment = resolve_taxon_assignment(row, keys, genus_map, species_map)
             if assignment is not None:

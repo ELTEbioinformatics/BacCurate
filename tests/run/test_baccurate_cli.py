@@ -52,11 +52,11 @@ def test_pipeline_cli_discovers_taxa_in_supplied_registry_order(
 ) -> None:
     index = tmp_path / "index.tsv"
     index.write_text(
-        "accession\ttaxon_biosample\tsylph_species\n"
-        "SAMN1\talpha\tNA\n"
-        "SAMN2\tnot-targeted\tNA\n"
-        "SAMN3\tNA\tZeta example\n"
-        "SAMN4\talpha\tNA\n",
+        "accession\ttaxon_biosample\tin_atb\tatb_species\n"
+        "SAMN1\talpha\tfalse\tNA\n"
+        "SAMN2\tnot-targeted\tfalse\tNA\n"
+        "SAMN3\tNA\ttrue\tZeta example\n"
+        "SAMN4\talpha\tfalse\tNA\n",
         encoding="utf-8",
     )
     extracted_metadata = _prepare_empty_extracted_metadata(tmp_path, monkeypatch)
@@ -82,6 +82,14 @@ def test_pipeline_cli_discovers_taxa_in_supplied_registry_order(
         (tmp_path / "runs" / "registry-order" / "run_report.json").read_text(encoding="utf-8")
     )
     assert run_report["request"]["taxa"] == ["zeta", "alpha"]
+
+
+def test_taxon_discovery_rejects_an_index_without_an_atb_column(tmp_path: Path) -> None:
+    index = tmp_path / "index.tsv"
+    index.write_text("accession\ttaxon_biosample\tin_atb\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="atb_species"):
+        invocation_module._discover_taxa(index, _example_registry())
 
 
 def test_pipeline_output_label_uses_supplied_registry(
@@ -445,6 +453,6 @@ def _prepare_empty_extracted_metadata(
         extracted_metadata_sha256=sha256_file(extracted_metadata),
     ).write(provenance_path_for(extracted_metadata))
     prepared_index = tmp_path / "biosample_index.tsv"
-    prepared_index.write_text("accession\ttaxon_biosample\tsylph_species\n", encoding="utf-8")
+    prepared_index.write_text("accession\ttaxon_biosample\tin_atb\tatb_species\n", encoding="utf-8")
     monkeypatch.setattr(invocation_module, "DEFAULT_INDEX_TSV", prepared_index)
     return extracted_metadata

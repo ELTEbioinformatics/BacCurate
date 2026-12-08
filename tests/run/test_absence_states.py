@@ -197,33 +197,20 @@ def _name_match_flags(loc_attr_orig: str) -> str:
     return "||".join(LOCATION_NAME_MATCH for _ in loc_attr_orig.split("||"))
 
 
-def test_ncbi_organism_and_sylph_species_pass_through_from_extracted_metadata(
+def test_ncbi_organism_and_atb_columns_pass_through_from_extracted_metadata(
     build_dataset,
 ) -> None:
+    passed_through = {
+        "ncbi_organism": "Klebsiella pneumoniae",
+        "in_atb": "true",
+        "atb_species": "Escherichia coli",
+    }
     built = build_dataset(
-        [
-            _dated_record(
-                "AGREEING",
-                ncbi_organism="Escherichia coli",
-                sylph_species="Escherichia coli",
-            ),
-            _dated_record(
-                "REASSIGNED",
-                ncbi_organism="Klebsiella pneumoniae",
-                sylph_species="Escherichia coli",
-            ),
-        ],
+        [_dated_record("REASSIGNED", **passed_through)],
         (StandardizationTarget.DATE,),
     )
 
-    assert [record["ncbi_organism"] for record in built.records] == [
-        "Escherichia coli",
-        "Klebsiella pneumoniae",
-    ]
-    assert [record["sylph_species"] for record in built.records] == [
-        "Escherichia coli",
-        "Escherichia coli",
-    ]
+    assert {column: built.records[0][column] for column in passed_through} == passed_through
 
 
 def test_sequence_accessions_pass_through_from_extracted_metadata(build_dataset) -> None:
@@ -634,7 +621,8 @@ def test_unrequested_targets_omit_columns_instead_of_serializing_empty(
         *SEQUENCE_ACCESSION_COLUMNS,
         "taxon",
         "ncbi_organism",
-        "sylph_species",
+        "in_atb",
+        "atb_species",
         *DATE_COLUMNS,
     )
     unrequested_columns = LOCATION_COLUMNS + ISOLATION_SOURCE_COLUMNS + HOST_COLUMNS

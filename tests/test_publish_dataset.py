@@ -44,8 +44,9 @@ def test_publish_writes_and_logs_only_the_served_files(
             "1.5",
             "2.5",
             "9606",
+            "true",
         ],
-        ["SAMN2", "NA", "NA", "NA", "", "", "", "", "", ""],
+        ["SAMN2", "NA", "NA", "NA", "", "", "", "", "", "", "false"],
     ]
     (run_dir / "run.tsv").write_text(
         "\n".join("\t".join(record) for record in (columns, *rows)) + "\n",
@@ -73,6 +74,8 @@ def test_publish_writes_and_logs_only_the_served_files(
     assert '"iso_match_route":null' in jsonl[1].replace(" ", "")
     assert '"text":"Homosapiens"' in jsonl[0].replace(" ", "")
     assert '"text":null' in jsonl[1].replace(" ", "")
+    assert '"in_atb":true' in jsonl[0].replace(" ", "")
+    assert '"in_atb":false' in jsonl[1].replace(" ", "")
 
 
 def test_publish_renames_the_source_database_columns_in_every_format(

@@ -8,7 +8,7 @@ from baccurate.extraction import TaxonAssignment, load_taxon_map
 from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
 
 _HEADER = (
-    "accession\ttaxon_biosample\torganism_value\tsylph_species\t"
+    "accession\ttaxon_biosample\torganism_value\tin_atb\tatb_species\t"
     "sra_bioproject_accessions\tgenbank_bioproject_accessions\n"
 )
 
@@ -30,40 +30,36 @@ def test_load_taxon_map_resolves_registered_assignments_before_filtering(
     index = tmp_path / "biosample_index.tsv"
     index.write_text(
         _HEADER
-        + "taxonomy-only\tecoli\tEscherichia coli\tNA\tNA\tNA\n"
-        + "atb-only\tNA\tNA\tEnterococcus_B faecium\tNA\tNA\n"
-        + "agreeing-dual\tecoli\tEscherichia coli\tEscherichia coli\tNA\tNA\n"
-        + "disagreeing-dual\tecoli\tEscherichia coli\tEnterococcus_B faecium\tNA\tNA\n"
-        + "unknown\tnot-registered\tOther species\tOther species\tNA\tNA\n"
-        + "off-target-sylph\tefaecium\tEnterococcus faecium\tEnterococcus_B lactis\tNA\tNA\n",
+        + "taxonomy-only\tecoli\tEscherichia coli\tfalse\tNA\tNA\tNA\n"
+        + "atb-only\tNA\tNA\ttrue\tEnterococcus_B faecium\tNA\tNA\n"
+        + "agreeing-dual\tecoli\tEscherichia coli\ttrue\tEscherichia coli\tNA\tNA\n"
+        + "disagreeing-dual\tecoli\tEscherichia coli\ttrue\tEnterococcus_B faecium\tNA\tNA\n"
+        + "unknown\tnot-registered\tOther species\ttrue\tOther species\tNA\tNA\n"
+        + "off-target-atb\tefaecium\tEnterococcus faecium\ttrue\tEnterococcus_B lactis\tNA\tNA\n"
+        + "atb-without-call\tecoli\tEscherichia coli\ttrue\tNA\tNA\tNA\n",
         encoding="utf-8",
     )
 
     assignments = load_taxon_map(index, _registry(_ECOLI, _EFAECIUM))
 
     assert assignments == {
-        "taxonomy-only": TaxonAssignment("ecoli", "biosample_taxonomy", sylph_species="NA"),
+        "taxonomy-only": TaxonAssignment("ecoli", "biosample_taxonomy"),
         "atb-only": TaxonAssignment(
-            "efaecium", "allthebacteria", sylph_species="Enterococcus_B faecium"
+            "efaecium", "allthebacteria", in_atb=True, atb_species="Enterococcus_B faecium"
         ),
         # Record keeps the NCBI taxonomy route on agreement.
         "agreeing-dual": TaxonAssignment(
-            "ecoli",
-            "biosample_taxonomy",
-            sylph_species="Escherichia coli",
+            "ecoli", "biosample_taxonomy", in_atb=True, atb_species="Escherichia coli"
         ),
-        # The sylph call wins across a genus.
+        # The ATB call wins across a genus.
         "disagreeing-dual": TaxonAssignment(
-            "efaecium",
-            "allthebacteria",
-            sylph_species="Enterococcus_B faecium",
+            "efaecium", "allthebacteria", in_atb=True, atb_species="Enterococcus_B faecium"
         ),
-        # A sylph call outside the registry does not remove a record.
-        "off-target-sylph": TaxonAssignment(
-            "efaecium",
-            "biosample_taxonomy",
-            sylph_species="Enterococcus_B lactis",
+        # An ATB call outside the registry does not remove a record.
+        "off-target-atb": TaxonAssignment(
+            "efaecium", "biosample_taxonomy", in_atb=True, atb_species="Enterococcus_B lactis"
         ),
+        "atb-without-call": TaxonAssignment("ecoli", "biosample_taxonomy", in_atb=True),
     }
 
 
@@ -73,9 +69,10 @@ def test_load_taxon_map_filters_the_resolved_assignment(
     index = tmp_path / "biosample_index.tsv"
     index.write_text(
         _HEADER
-        + "selected-by-atb\tefaecium\tEnterococcus faecium\tEscherichia coli\tNA\tNA\n"
-        + "selected-by-taxonomy\tecoli\tEscherichia coli\tNA\tNA\tNA\n"
-        + "excluded-after-resolution\tecoli\tEscherichia coli\tEnterococcus_B faecium\tNA\tNA\n",
+        + "selected-by-atb\tefaecium\tEnterococcus faecium\ttrue\tEscherichia coli\tNA\tNA\n"
+        + "selected-by-taxonomy\tecoli\tEscherichia coli\tfalse\tNA\tNA\tNA\n"
+        + "excluded-after-resolution\tecoli\tEscherichia coli\ttrue\tEnterococcus_B faecium"
+        + "\tNA\tNA\n",
         encoding="utf-8",
     )
 
@@ -83,11 +80,9 @@ def test_load_taxon_map_filters_the_resolved_assignment(
 
     assert assignments == {
         "selected-by-atb": TaxonAssignment(
-            "ecoli",
-            "allthebacteria",
-            sylph_species="Escherichia coli",
+            "ecoli", "allthebacteria", in_atb=True, atb_species="Escherichia coli"
         ),
-        "selected-by-taxonomy": TaxonAssignment("ecoli", "biosample_taxonomy", sylph_species="NA"),
+        "selected-by-taxonomy": TaxonAssignment("ecoli", "biosample_taxonomy"),
     }
 
 
@@ -95,8 +90,8 @@ def test_load_taxon_map_carries_the_bulk_report_bioprojects(tmp_path: Path) -> N
     index = tmp_path / "biosample_index.tsv"
     index.write_text(
         _HEADER
-        + "runs-and-assemblies\tecoli\tEscherichia coli\tNA\tPRJEB1,PRJEB2\tPRJNA3\n"
-        + "no-projects\tecoli\tEscherichia coli\tNA\tNA\tNA\n",
+        + "runs-and-assemblies\tecoli\tEscherichia coli\tfalse\tNA\tPRJEB1,PRJEB2\tPRJNA3\n"
+        + "no-projects\tecoli\tEscherichia coli\tfalse\tNA\tNA\tNA\n",
         encoding="utf-8",
     )
 
@@ -106,12 +101,19 @@ def test_load_taxon_map_carries_the_bulk_report_bioprojects(tmp_path: Path) -> N
     assert assignments["no-projects"].bioproject_accessions == ("", "")
 
 
-def test_load_taxon_map_rejects_an_index_without_the_bioproject_columns(tmp_path: Path) -> None:
+def test_load_taxon_map_rejects_an_index_without_a_required_column(tmp_path: Path) -> None:
+    index = tmp_path / "biosample_index.tsv"
+    index.write_text(_HEADER.replace("\tatb_species", ""), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="atb_species"):
+        load_taxon_map(index, _registry(_ECOLI))
+
+
+def test_load_taxon_map_rejects_an_in_atb_value_that_is_not_a_boolean(tmp_path: Path) -> None:
     index = tmp_path / "biosample_index.tsv"
     index.write_text(
-        "accession\ttaxon_biosample\tsra_bioproject_accessions\nsample\tecoli\tPRJEB1\n",
-        encoding="utf-8",
+        _HEADER + "sample\tecoli\tEscherichia coli\tNA\tNA\tNA\tNA\n", encoding="utf-8"
     )
 
-    with pytest.raises(ValueError, match="genbank_bioproject_accessions"):
+    with pytest.raises(ValueError, match="in_atb"):
         load_taxon_map(index, _registry(_ECOLI))

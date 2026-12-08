@@ -1,7 +1,7 @@
 """IO helpers specific to the extraction stage."""
 
 import csv
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -25,6 +25,8 @@ BIOPROJECT_ACCESSION_COLUMNS = (
     "sra_bioproject_accessions",
     "genbank_bioproject_accessions",
 )
+ATB_COLUMNS = ("in_atb", "atb_species")
+_IN_ATB_VALUES = {"true": True, "false": False}
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +38,8 @@ class TaxonAssignment:
     taxon_key: str
     inclusion_route: InclusionRoute
     sequence_accessions: tuple[str, ...] = ("",) * len(SEQUENCE_ACCESSION_COLUMNS)
-    sylph_species: str = NA
+    in_atb: bool = False
+    atb_species: str = NA
     bioproject_accessions: tuple[str, ...] = ("",) * len(BIOPROJECT_ACCESSION_COLUMNS)
 
 
@@ -49,11 +52,14 @@ def resolve_taxon_assignment(
     """
     Return the taxon assignment for a prepared-index row.
 
-    Prefers the sylph_species classification over the BioSample NCBI taxonomy key.
-    Falls back to biosample_taxonomy when sylph_species does not name a registered taxon.
+    Prefers the atb_species classification over the BioSample NCBI taxonomy key.
+    Falls back to biosample_taxonomy when atb_species does not name a registered taxon.
     """
-    sylph_species = (row.get("sylph_species") or "").strip() or NA
-    atb_taxon_key = atb_species_to_taxon_key(sylph_species, genus_map, species_map)
+    raw_in_atb = (row.get("in_atb") or "").strip()
+    if raw_in_atb not in _IN_ATB_VALUES:
+        raise ValueError(f"in_atb must be 'true' or 'false', got {raw_in_atb!r}")
+    atb_species = (row.get("atb_species") or "").strip() or NA
+    atb_taxon_key = atb_species_to_taxon_key(atb_species, genus_map, species_map)
     biosample_taxon_key = (row.get("taxon_biosample") or "").strip()
     taxon_key = atb_taxon_key if atb_taxon_key in registered_taxon_keys else biosample_taxon_key
     if taxon_key not in registered_taxon_keys:
@@ -65,7 +71,8 @@ def resolve_taxon_assignment(
         taxon_key,
         route,
         _joined_accessions(row, SEQUENCE_ACCESSION_COLUMNS),
-        sylph_species,
+        _IN_ATB_VALUES[raw_in_atb],
+        atb_species,
         _joined_accessions(row, BIOPROJECT_ACCESSION_COLUMNS),
     )
 
@@ -75,6 +82,15 @@ def _joined_accessions(row: Mapping[str, str | None], columns: tuple[str, ...]) 
         "" if (cell := (row.get(column) or "").strip()) in ("", NA) else cell.replace(",", "||")
         for column in columns
     )
+
+
+def require_index_columns(
+    index_path: Path, fieldnames: Sequence[str] | None, columns: Sequence[str]
+) -> None:
+    """Raise ValueError naming the columns the prepared index lacks."""
+    missing = [column for column in columns if column not in (fieldnames or ())]
+    if missing:
+        raise ValueError(f"{index_path}: index is missing column(s) {missing}")
 
 
 def load_taxon_map(
@@ -89,9 +105,9 @@ def load_taxon_map(
     assignment_by_biosample_accession: dict[str, TaxonAssignment] = {}
     with open_text(index_path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t")
-        missing = [c for c in BIOPROJECT_ACCESSION_COLUMNS if c not in (reader.fieldnames or ())]
-        if missing:
-            raise ValueError(f"{index_path}: index is missing column(s) {missing}")
+        require_index_columns(
+            index_path, reader.fieldnames, (*ATB_COLUMNS, *BIOPROJECT_ACCESSION_COLUMNS)
+        )
         for row in reader:
             accession = (row.get("accession") or "").strip()
             assignment = resolve_taxon_assignment(

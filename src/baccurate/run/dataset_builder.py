@@ -12,7 +12,7 @@ from typing import Protocol, TextIO
 
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
 from baccurate.adapters.progress import make_progress_bar
-from baccurate.extraction import SEQUENCE_ACCESSION_COLUMNS
+from baccurate.extraction import ATB_COLUMNS, SEQUENCE_ACCESSION_COLUMNS
 from baccurate.paths import DEFAULT_NAMES_DMP, DEFAULT_NODES_DMP
 from baccurate.provenance.extracted_metadata import validate_extracted_metadata
 from baccurate.run.location_review_worklist import (
@@ -113,7 +113,8 @@ class _FinalRow:
     accession: str
     taxon: str
     ncbi_organism: str
-    sylph_species: str
+    in_atb: str
+    atb_species: str
     bioproject: str
     sequence_accessions: tuple[str, ...]
     date: RecordDates | None
@@ -137,7 +138,8 @@ class _FinalRowAssembler:
         *SEQUENCE_ACCESSION_COLUMNS,
         "taxon",
         "ncbi_organism",
-        "sylph_species",
+        "in_atb",
+        "atb_species",
     )
 
     def __init__(
@@ -187,7 +189,8 @@ class _FinalRowAssembler:
             accession=accession,
             taxon=self._taxon_registry.scientific_name(taxon),
             ncbi_organism=extracted_record.get("ncbi_organism", NA),
-            sylph_species=extracted_record.get("sylph_species", NA),
+            in_atb=extracted_record.get("in_atb", "false"),
+            atb_species=extracted_record.get("atb_species", NA),
             bioproject=extracted_record.get("bioproject_accession", ""),
             sequence_accessions=tuple(
                 extracted_record.get(column, "") for column in SEQUENCE_ACCESSION_COLUMNS
@@ -206,7 +209,8 @@ class _FinalRowAssembler:
             *final_row.sequence_accessions,
             final_row.taxon,
             final_row.ncbi_organism,
-            final_row.sylph_species,
+            final_row.in_atb,
+            final_row.atb_species,
         )
         if StandardizationTarget.DATE in self._selected_targets:
             if final_row.date is None:
@@ -834,6 +838,7 @@ def _require_columns(
         "taxon_key",
         "bioproject_accession",
         *SEQUENCE_ACCESSION_COLUMNS,
+        *ATB_COLUMNS,
     }
     for target in targets:
         required.update(TARGET_SPECS[target].input_columns)
