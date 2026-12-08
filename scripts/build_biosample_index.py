@@ -3,7 +3,7 @@
 Builds the index from:
   - accessions in data/raw/id_lists/<taxon_key>.tsv (created by
     parse_biosample_xml.py). Supplies taxon_biosample and organism_value.
-  - accessions in the ATB metadata. Supplies sylph_species and osf_tarball_filename.
+  - accessions in the ATB metadata. Supplies in_atb, atb_species, and atb_hq.
   - data/raw/sequence_accessions/ (from filter_sequence_accessions.py): run,
     assembly, and BioProject columns.
 """
@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.paths import (
+    DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_ATB_METADATA,
     DEFAULT_BIOSAMPLE_MANIFEST_PATH,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
@@ -31,6 +33,8 @@ from baccurate.paths import (
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotManifest
 from baccurate.run.logging import script_logging
+from baccurate.taxon_registry.atb_metadata import load_atb_index_data
+from baccurate.taxon_registry.registry import load_taxon_registry
 from baccurate.taxon_registry.species_label_matching import NA
 
 log = logging.getLogger("build_biosample_index")
@@ -45,10 +49,11 @@ SEQUENCE_ACCESSION_INTERMEDIATES = (
 COLUMNS = [
     "accession",
     "taxon_biosample",
-    "sylph_species",
+    "in_atb",
+    "atb_species",
+    "atb_hq",
     "taxid",
     "organism_value",
-    "osf_tarball_filename",
     *(column for _, column in SEQUENCE_ACCESSION_INTERMEDIATES),
 ]
 
@@ -122,10 +127,13 @@ def load_biosample_linked_accession_column(
     return intermediate_table.set_index("accession")[accession_column]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--id-lists-dir", type=Path, default=ID_LISTS_DIR, help="directory of per-taxon-key TSVs"
+    )
+    ap.add_argument(
+        "--atb-path", type=Path, default=DEFAULT_ATB_METADATA, help="normalized ATB metadata table"
     )
     ap.add_argument("--output", type=Path, default=DEFAULT_INDEX_TSV, help="output index path")
     ap.add_argument(
@@ -152,7 +160,13 @@ def main() -> int:
         default=DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
         help="RefSeq Assembly snapshot manifest",
     )
-    args = ap.parse_args()
+    ap.add_argument(
+        "--atb-manifest-path",
+        type=Path,
+        default=DEFAULT_ATB_MANIFEST_PATH,
+        help="AllTheBacteria snapshot manifest",
+    )
+    args = ap.parse_args(argv)
 
     out_path: Path = args.output
     out_dir = out_path.parent
@@ -160,14 +174,15 @@ def main() -> int:
     with script_logging(log, out_dir / "build_biosample_index.log"):
         log.info("run date: %s", date.today().isoformat())
         log.info("id_lists dir:  %s", args.id_lists_dir)
-        log.info("atb_metadata:  %s", DEFAULT_ATB_METADATA)
-        log.info("  sha256: %s", sha256_file(DEFAULT_ATB_METADATA))
+        log.info("atb_metadata:  %s", args.atb_path)
+        log.info("  sha256: %s", sha256_file(args.atb_path))
 
         manifests = {
             "BioSample": SnapshotManifest.load(args.biosample_manifest_path),
             "SRA": SnapshotManifest.load(args.sra_manifest_path),
             "GenBank Assembly": SnapshotManifest.load(args.genbank_manifest_path),
             "RefSeq Assembly": SnapshotManifest.load(args.refseq_manifest_path),
+            "AllTheBacteria": SnapshotManifest.load(args.atb_manifest_path),
         }
         for label, manifest in manifests.items():
             log.info(
@@ -201,16 +216,15 @@ def main() -> int:
         tax_acc = set(tax["accession"])
 
         # ATB branch
-        atb = pd.read_csv(DEFAULT_ATB_METADATA, sep="\t", dtype=str, keep_default_na=False)
-        tarball_by_acc = dict(zip(atb["accession"], atb["osf_tarball_filename"]))
-        sylph_by_acc = dict(zip(atb["accession"], atb["sylph_species"]))
-        atb_acc = set(atb["accession"])
-        log.info("ATB records: %d | distinct ATB accessions: %d", len(atb), len(atb_acc))
+        registered_atb_acc, atb_by_acc = load_atb_index_data(
+            args.atb_path, load_taxon_registry(), tax_acc
+        )
+        log.info("ATB registered accessions: %d", len(registered_atb_acc))
 
         # union
-        scope = sorted(tax_acc | atb_acc)
+        scope = sorted(tax_acc | registered_atb_acc)
         if not scope:
-            log.error("No taxonomy id_lists and no ATB accessions found")
+            log.error("No taxonomy id_lists and no registered ATB accessions found")
             return 1
 
         org_by_acc = dict(zip(tax["accession"], tax["organism_value"]))
@@ -219,21 +233,26 @@ def main() -> int:
 
         df = pd.DataFrame({"accession": scope})
         df["taxon_biosample"] = df["accession"].map(bio_by_acc).fillna(NA)
-        # Raw GTDB label, kept unchanged so that a reader can recover the AllTheBacteria call itself.
-        df["sylph_species"] = df["accession"].map(sylph_by_acc).fillna(NA)
+        df["in_atb"] = ["true" if acc in atb_by_acc else "false" for acc in scope]
+        df["atb_species"] = [
+            NA if (entry := atb_by_acc.get(acc)) is None else entry.atb_species for acc in scope
+        ]
+        df["atb_hq"] = [
+            NA if (entry := atb_by_acc.get(acc)) is None else entry.atb_hq for acc in scope
+        ]
         df["taxid"] = (
             df["accession"].map(taxid_by_acc).fillna(NA).replace("", NA)
         )  # NA for ATB-only records
         df["organism_value"] = df["accession"].map(org_by_acc).fillna(NA)
-        df["osf_tarball_filename"] = df["accession"].map(tarball_by_acc).fillna(NA)
         for column, accessions_by_biosample in sequence_accessions_by_column.items():
             df[column] = df["accession"].map(accessions_by_biosample).fillna(NA)
         df = df[COLUMNS]
 
         # sanity counts
-        only_tax = len(tax_acc - atb_acc)
-        only_atb = len(atb_acc - tax_acc)
-        both = len(tax_acc & atb_acc)
+        in_atb_acc = set(atb_by_acc)
+        only_tax = len(tax_acc - in_atb_acc)
+        only_atb = len(in_atb_acc - tax_acc)
+        both = len(tax_acc & in_atb_acc)
         log.info(
             "index rows: %d | taxonomy-only: %d | atb-only: %d | both: %d",
             len(df),
@@ -241,9 +260,15 @@ def main() -> int:
             only_atb,
             both,
         )
+        atb_hq_counts = df["atb_hq"].value_counts()
         log.info(
-            "sylph_species present: %d | taxon_biosample=NA (atb-only): %d",
-            int((df["sylph_species"] != NA).sum()),
+            "in_atb=true: %d | atb_species != NA: %d | atb_hq=true: %d | atb_hq=false: %d | "
+            "atb_hq=NA: %d | taxon_biosample=NA (atb-only): %d",
+            int((df["in_atb"] == "true").sum()),
+            int((df["atb_species"] != NA).sum()),
+            int(atb_hq_counts.get("true", 0)),
+            int(atb_hq_counts.get("false", 0)),
+            int(atb_hq_counts.get(NA, 0)),
             int((df["taxon_biosample"] == NA).sum()),
         )
         counts = df["taxon_biosample"].value_counts().to_dict()
@@ -255,7 +280,11 @@ def main() -> int:
             backup = out_dir / f"{stem}_old{suffixes}"
             os.replace(out_path, backup)
             log.info("renamed previous index -> %s", backup)
-        df.to_csv(out_path, sep="\t", index=False)
+        if out_path.suffix == ".gz":
+            with open_deterministic_gzip_text(out_path) as text_stream:
+                df.to_csv(text_stream, sep="\t", index=False, lineterminator="\n")
+        else:
+            df.to_csv(out_path, sep="\t", index=False, lineterminator="\n")
         log.info("wrote index -> %s (%d rows)", out_path, len(df))
         log.info("  sha256: %s", sha256_file(out_path))
     return 0

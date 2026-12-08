@@ -25,12 +25,8 @@ from baccurate.paths import (
     RAW_DIR,
 )
 from baccurate.provenance.sha256 import sha256_file
+from baccurate.taxon_registry.atb_metadata import load_registered_atb_accessions
 from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
-from baccurate.taxon_registry.species_label_matching import (
-    NA,
-    build_taxon_key_maps,
-    sylph_to_taxon_key,
-)
 
 log = logging.getLogger("parse_biosample_xml")
 
@@ -114,31 +110,6 @@ def build_closure(nodes_dmp: Path, merged_dmp: Path, seeds: dict[int, str]) -> d
 
     log.info("closure: %d taxids across %d taxon keys", len(closure), len(set(closure.values())))
     return closure
-
-
-def load_atb_scope(atb_path: Path, taxon_registry: TaxonRegistry) -> set[str]:
-    """Accessions whose sylph_species maps to a registered taxon key."""
-    log.info("loading ATB scope from %s", atb_path)
-    genus_map, species_map = build_taxon_key_maps(taxon_registry)
-    taxon_key_of: dict[str, str] = {}
-    scope: set[str] = set()
-    with atb_path.open("r", encoding="utf-8", newline="") as f:
-        header = f.readline().rstrip("\n").split("\t")
-        acc_i = header.index("accession")
-        sp_i = header.index("sylph_species")
-        for line in f:
-            row = line.rstrip("\n").split("\t")
-            if len(row) <= sp_i:
-                continue
-            sp = row[sp_i]
-            taxon_key = taxon_key_of.get(sp)
-            if taxon_key is None:
-                taxon_key = sylph_to_taxon_key(sp, genus_map, species_map)
-                taxon_key_of[sp] = taxon_key
-            if taxon_key != NA:
-                scope.add(row[acc_i])
-    log.info("ATB scope: %d accessions map to a registered taxon key", len(scope))
-    return scope
 
 
 def stream(
@@ -281,7 +252,9 @@ def main() -> int:
         if not args.atb.exists():
             log.error("ATB metadata not found: %s (pass --no-subset to skip)", args.atb)
             return 1
-        atb_scope = load_atb_scope(args.atb, taxon_registry)
+        log.info("loading ATB scope from %s", args.atb)
+        atb_scope = load_registered_atb_accessions(args.atb, taxon_registry)
+        log.info("ATB scope: %d accessions map to a registered taxon key", len(atb_scope))
 
     counts = stream(args.dump, closure, atb_scope, taxon_keys, args.id_lists_dir, subset_path)
     write_summary(args.id_lists_dir, counts, taxids_of, args.dump)

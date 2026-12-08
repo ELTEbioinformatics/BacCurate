@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
-import importlib.util
-import sys
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "filter_sequence_accessions.py"
 _SRA_COLUMNS = [
     "Accession",
     "Type",
@@ -25,19 +23,17 @@ _ASSEMBLY_COLUMNS = ["assembly_accession", "version_status", "biosample", "biopr
 
 
 @pytest.fixture(scope="module")
-def filter_sequence_accessions() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("filter_sequence_accessions", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    # Needed so dataclasses in the script can resolve annotations.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+def filter_sequence_accessions(load_script: Callable[[str], ModuleType]) -> ModuleType:
+    return load_script("filter_sequence_accessions")
 
 
 def _write_report(path: Path, rows: list[list[str]]) -> Path:
     path.write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
     return path
+
+
+def _read_gz(path: Path) -> str:
+    return gzip.decompress(path.read_bytes()).decode("utf-8")
 
 
 def test_sra_filter_keeps_rows_after_a_field_opening_with_a_quote(
@@ -185,15 +181,90 @@ def test_write_outputs_writes_a_project_intermediate_only_where_configured(
             biosample_accessions={"SAMEA1"},
         )
 
-    def read(name: str) -> str:
-        return gzip.decompress((tmp_path / name).read_bytes()).decode("utf-8")
-
     assert sorted(path.name for path in tmp_path.glob("*.tsv.gz")) == [
         "refseq_assemblies.tsv.gz",
         "sra_bioprojects.tsv.gz",
         "sra_runs.tsv.gz",
     ]
-    assert read("sra_runs.tsv.gz") == "accession\tsra_run_accessions\nSAMEA1\tERR000001\n"
-    assert read("sra_bioprojects.tsv.gz") == (
+    assert (
+        _read_gz(tmp_path / "sra_runs.tsv.gz")
+        == "accession\tsra_run_accessions\nSAMEA1\tERR000001\n"
+    )
+    assert _read_gz(tmp_path / "sra_bioprojects.tsv.gz") == (
         "accession\tsra_bioproject_accessions\nSAMEA1\tPRJEB1,PRJEB2\n"
+    )
+
+
+def test_main_filters_with_id_lists_union_registered_atb_scope(
+    filter_sequence_accessions: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    id_lists_dir = tmp_path / "id_lists"
+    id_lists_dir.mkdir()
+    _write_report(
+        id_lists_dir / "ecoli.tsv",
+        [
+            ["accession", "taxid", "organism"],
+            ["SAMN_NCBI", "562", "Escherichia coli"],
+        ],
+    )
+
+    atb_path = tmp_path / "atb_2025-05.tsv.gz"
+    atb_text = (
+        "accession\tatb_species\tatb_hq\n"
+        "SAMN_ATB_REG\tEnterococcus_B faecium\tfalse\n"
+        "SAMN_ATB_UNREG\tSalmonella enterica\ttrue\n"
+    )
+    atb_path.write_bytes(gzip.compress(atb_text.encode("utf-8")))
+
+    sra_snapshot = _write_report(
+        tmp_path / "SRA_Accessions.tab",
+        [
+            _SRA_COLUMNS,
+            ["ERR1", "RUN", "live", "public", "1", "SAMN_NCBI", "-", "PRJEB1"],
+            ["ERR2", "RUN", "live", "public", "1", "SAMN_ATB_REG", "-", "PRJEB2"],
+            ["ERR3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
+        ],
+    )
+    genbank_snapshot = _write_report(
+        tmp_path / "assembly_summary_genbank.txt",
+        [
+            ["#" + _ASSEMBLY_COLUMNS[0], *_ASSEMBLY_COLUMNS[1:]],
+            ["GCA_000000001.1", "latest", "SAMN_ATB_REG", "PRJNA1"],
+            ["GCA_000000002.1", "latest", "SAMN_ATB_UNREG", "PRJNA2"],
+        ],
+    )
+    refseq_snapshot = _write_report(
+        tmp_path / "assembly_summary_refseq.txt",
+        [
+            ["#" + _ASSEMBLY_COLUMNS[0], *_ASSEMBLY_COLUMNS[1:]],
+            ["GCF_000000001.1", "latest", "SAMN_NCBI", "PRJNA224116"],
+        ],
+    )
+
+    output_dir = tmp_path / "sequence_accessions"
+    manifests_dir = tmp_path / "manifests"
+    reports = {
+        key: dataclasses.replace(report, manifest_path=manifests_dir / f"{key}.yaml")
+        for key, report in filter_sequence_accessions.BULK_REPORTS.items()
+    }
+    monkeypatch.setattr(filter_sequence_accessions, "DEFAULT_ATB_METADATA", atb_path)
+    monkeypatch.setattr(filter_sequence_accessions, "ID_LISTS_DIR", id_lists_dir)
+    monkeypatch.setattr(filter_sequence_accessions, "SEQUENCE_ACCESSIONS_DIR", output_dir)
+    monkeypatch.setattr(filter_sequence_accessions, "SRA_SNAPSHOT_PATH", sra_snapshot)
+    monkeypatch.setattr(filter_sequence_accessions, "GENBANK_SNAPSHOT_PATH", genbank_snapshot)
+    monkeypatch.setattr(filter_sequence_accessions, "REFSEQ_SNAPSHOT_PATH", refseq_snapshot)
+    monkeypatch.setattr(filter_sequence_accessions, "BULK_REPORTS", reports)
+
+    assert filter_sequence_accessions.main() == 0
+
+    assert _read_gz(output_dir / "sra_runs.tsv.gz") == (
+        "accession\tsra_run_accessions\nSAMN_ATB_REG\tERR2\nSAMN_NCBI\tERR1\n"
+    )
+    assert _read_gz(output_dir / "genbank_assemblies.tsv.gz") == (
+        "accession\tgenbank_assembly_accessions\nSAMN_ATB_REG\tGCA_000000001.1\n"
+    )
+    assert _read_gz(output_dir / "refseq_assemblies.tsv.gz") == (
+        "accession\trefseq_assembly_accessions\nSAMN_NCBI\tGCF_000000001.1\n"
     )

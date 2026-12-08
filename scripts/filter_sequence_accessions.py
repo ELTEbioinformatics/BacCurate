@@ -31,6 +31,8 @@ from baccurate.paths import (
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.run.logging import script_logging
+from baccurate.taxon_registry.atb_metadata import load_registered_atb_accessions
+from baccurate.taxon_registry.registry import load_taxon_registry
 
 log = logging.getLogger("filter_sequence_accessions")
 
@@ -102,12 +104,6 @@ def _load_taxon_key_biosample_accessions(directory: Path) -> tuple[set[str], lis
             biosample_accessions.update(row["accession"] for row in reader)
             taxon_key_tsv_paths.append(tsv_path)
     return biosample_accessions, taxon_key_tsv_paths
-
-
-def _load_atb_biosample_accessions(metadata_path: Path) -> set[str]:
-    with metadata_path.open("r", encoding="utf-8", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        return {row["accession"] for row in reader}
 
 
 # --- Bulk report filtering ---
@@ -392,13 +388,16 @@ def main() -> int:
             taxon_key_biosample_accessions, taxon_key_tsv_paths = (
                 _load_taxon_key_biosample_accessions(ID_LISTS_DIR)
             )
-            atb_biosample_accessions = _load_atb_biosample_accessions(DEFAULT_ATB_METADATA)
+            atb_biosample_accessions = load_registered_atb_accessions(
+                DEFAULT_ATB_METADATA, load_taxon_registry()
+            )
             biosample_accessions = taxon_key_biosample_accessions | atb_biosample_accessions
             log.info(
                 "ATB metadata: %s | sha256: %s",
                 DEFAULT_ATB_METADATA,
                 sha256_file(DEFAULT_ATB_METADATA),
             )
+            log.info("ATB registered BioSample accessions: %d", len(atb_biosample_accessions))
             for taxon_key_tsv_path in taxon_key_tsv_paths:
                 log.info(
                     "taxon-key TSV: %s | sha256: %s",

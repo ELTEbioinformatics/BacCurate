@@ -16,19 +16,22 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text, open_text
-from baccurate.paths import DEFAULT_ATB_MANIFEST_PATH, DEFAULT_ATB_SNAPSHOT_PATH, RAW_DIR
+from baccurate.paths import (
+    DEFAULT_ATB_MANIFEST_PATH,
+    DEFAULT_ATB_METADATA,
+    DEFAULT_ATB_SNAPSHOT_PATH,
+)
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.run.logging import script_logging
+from baccurate.taxon_registry.atb_metadata import ATB_METADATA_COLUMNS
 from baccurate.taxon_registry.species_label_matching import NA
 
 log = logging.getLogger("build_atb_metadata")
 
-DEFAULT_OUTPUT_PATH = RAW_DIR / "atb_2025-05.tsv.gz"
 DEFAULT_SNAPSHOT_ID = "allthebacteria-species-calls-2025-05"
 DEFAULT_URL = "https://osf.io/download/699f15825f818865268accd2/"
 REQUIRED_COLUMNS = ("sample_accession", "sylph_species", "HQ")
-OUTPUT_COLUMNS = ("accession", "atb_species", "atb_hq")
 ATB_HQ_BY_FLAG = {"T": "true", "F": "false"}
 
 
@@ -84,7 +87,7 @@ def normalize_species_calls(path: Path) -> tuple[dict[str, str], int, int, int]:
 
 def _write_table(path: Path, rows_by_accession: dict[str, str]) -> None:
     with open_deterministic_gzip_text(path) as text_stream:
-        text_stream.write("\t".join(OUTPUT_COLUMNS) + "\n")
+        text_stream.write("\t".join(ATB_METADATA_COLUMNS) + "\n")
         text_stream.writelines(rows_by_accession[acc] for acc in sorted(rows_by_accession))
 
 
@@ -151,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         "--input", type=Path, default=DEFAULT_ATB_SNAPSHOT_PATH, help="species_calls.tsv.gz"
     )
     ap.add_argument(
-        "--output", type=Path, default=DEFAULT_OUTPUT_PATH, help="output gzipped table (.tsv.gz)"
+        "--output", type=Path, default=DEFAULT_ATB_METADATA, help="output gzipped table (.tsv.gz)"
     )
     ap.add_argument(
         "--manifest-path", type=Path, default=DEFAULT_ATB_MANIFEST_PATH, help="snapshot manifest"
