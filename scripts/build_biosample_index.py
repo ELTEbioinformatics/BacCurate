@@ -2,7 +2,7 @@
 
 Builds the index from:
   - accessions in data/raw/id_lists/<taxon_key>.tsv (created by
-    parse_biosample_xml.py). Supplies taxon_biosample and organism_value.
+    baccurate-prepare biosample). Supplies taxon_biosample and organism_value.
   - accessions in the ATB metadata. Supplies in_atb, atb_species, and atb_hq.
   - data/raw/sequence_accessions/ (from filter_sequence_accessions.py): run,
     assembly, and BioProject columns.

@@ -2,7 +2,8 @@
 This folder contains immutable pipeline inputs.
 
 - `biosamples.xml.gz` - Filtered [BioSample XML metadata](https://ftp.ncbi.nlm.nih.gov/biosample/)
-  streamed directly by the pipeline.
+  streamed directly by the pipeline, generated from `biosample_set.xml.gz` with
+  `uv run baccurate-prepare biosample`.
 
 - `biosample_index.tsv.gz` - Contains one row for each BioSample accession selected by the NCBI
   taxonomy queries or mapped to a registered taxon in the 2025-05 AllTheBacteria release. Its
@@ -38,8 +39,8 @@ This folder contains immutable pipeline inputs.
   `uv run baccurate-prepare atb`.
 
 - `id_lists/` - One `<taxon_key>.tsv` per NCBI taxonomy query, written by
-  `scripts/parse_biosample_xml.py`. Its `manifest.tsv` records the taxon keys and their
-  taxids. `scripts/build_biosample_index.py` reads that manifest.
+  `uv run baccurate-prepare biosample`. Its `summary.tsv` records the taxon keys and their
+  taxids. Read by `scripts/build_biosample_index.py`.
 
 - `sequence_accessions/` - Compressed two-column intermediate files generated
   from the SRA, GenBank Assembly, and RefSeq Assembly bulk reports:
