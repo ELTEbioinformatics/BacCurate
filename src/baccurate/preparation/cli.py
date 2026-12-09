@@ -7,47 +7,53 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from baccurate.paths import (
-    DEFAULT_ATB_MANIFEST_PATH,
-    DEFAULT_ATB_METADATA,
-    DEFAULT_ATB_SNAPSHOT_PATH,
-    DEFAULT_BIOSAMPLE_DUMP_PATH,
-    DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
-    DEFAULT_INDEX_TSV,
-    DEFAULT_MERGED_DMP,
-    DEFAULT_NODES_DMP,
-    DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
-    DEFAULT_SRA_MANIFEST_PATH,
-    DEFAULT_SRA_SNAPSHOT_PATH,
-    ID_LISTS_DIR,
-    SEQUENCE_ACCESSIONS_DIR,
+from baccurate.preparation import (
+    atb,
+    biosample,
+    biosample_index,
+    orchestrator,
+    sequence_accessions,
 )
-from baccurate.preparation import atb, biosample, biosample_index, sequence_accessions
-
-_BULK_REPORT_DEFAULTS = {
-    "sra": (DEFAULT_SRA_SNAPSHOT_PATH, DEFAULT_SRA_MANIFEST_PATH),
-    "genbank": (DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
-    "refseq": (DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
-}
-_INDEX_MANIFEST_DEFAULTS = {
-    "biosample": DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-    "sra": DEFAULT_SRA_MANIFEST_PATH,
-    "genbank": DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    "refseq": DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
-    "atb": DEFAULT_ATB_MANIFEST_PATH,
-}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    defaults = orchestrator.DEFAULT_PATHS
+    bulk_report_snapshots = defaults.bulk_report_snapshots()
+    bulk_report_manifests = defaults.bulk_report_manifests()
+    index_manifests = defaults.index_manifests()
+
     parser = argparse.ArgumentParser(
         prog="baccurate-prepare",
         description="Prepare the snapshots in data/raw for a BacCurate run.",
     )
     steps = parser.add_subparsers(dest="step", required=True)
+    all_parser = steps.add_parser(
+        "all",
+        help="run the preparation steps in dependency order",
+        description=(
+            f"Run the preparation steps ({', '.join(orchestrator.STEPS)}) in dependency order "
+            "using the default repository paths."
+        ),
+    )
+    all_parser.add_argument(
+        "--from",
+        dest="from_step",
+        choices=orchestrator.STEPS,
+        default=orchestrator.STEPS[0],
+        help="first step to run (default: %(default)s)",
+    )
+    all_parser.add_argument(
+        "--to",
+        dest="to_step",
+        choices=orchestrator.STEPS,
+        default=orchestrator.STEPS[-1],
+        help="last step to run (default: %(default)s)",
+    )
+    all_parser.add_argument(
+        "--no-subset",
+        action="store_true",
+        help="forward --no-subset to the biosample step when it is in range",
+    )
     atb_parser = steps.add_parser(
         "atb",
         help="build the ATB metadata table and its snapshot manifest",
@@ -57,13 +63,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     atb_parser.add_argument(
-        "--input", type=Path, default=DEFAULT_ATB_SNAPSHOT_PATH, help="species_calls.tsv.gz"
+        "--input", type=Path, default=defaults.atb_snapshot, help="species_calls.tsv.gz"
     )
     atb_parser.add_argument(
-        "--output", type=Path, default=DEFAULT_ATB_METADATA, help="output gzipped table (.tsv.gz)"
+        "--output", type=Path, default=defaults.atb_metadata, help="output gzipped table (.tsv.gz)"
     )
     atb_parser.add_argument(
-        "--manifest-path", type=Path, default=DEFAULT_ATB_MANIFEST_PATH, help="snapshot manifest"
+        "--manifest-path", type=Path, default=defaults.atb_manifest, help="snapshot manifest"
     )
     atb_parser.add_argument(
         "--retrieved-on",
@@ -85,19 +91,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dump",
         nargs="?",
         type=Path,
-        default=DEFAULT_BIOSAMPLE_DUMP_PATH,
+        default=defaults.biosample_dump,
         help="BioSample dump (.xml or .xml.gz)",
     )
     biosample_parser.add_argument(
-        "--atb", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata table"
+        "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
-    biosample_parser.add_argument("--nodes-dmp", type=Path, default=DEFAULT_NODES_DMP)
-    biosample_parser.add_argument("--merged-dmp", type=Path, default=DEFAULT_MERGED_DMP)
-    biosample_parser.add_argument("--id-lists-dir", type=Path, default=ID_LISTS_DIR)
+    biosample_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
+    biosample_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    biosample_parser.add_argument("--id-lists-dir", type=Path, default=defaults.id_lists_dir)
     biosample_parser.add_argument(
         "--subset",
         type=Path,
-        default=DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
+        default=defaults.biosample_subset,
         help="filtered subset XML (.xml.gz)",
     )
     biosample_parser.add_argument(
@@ -108,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     biosample_parser.add_argument(
         "--manifest-path",
         type=Path,
-        default=DEFAULT_BIOSAMPLE_MANIFEST_PATH,
+        default=defaults.biosample_manifest,
         help="snapshot manifest",
     )
     biosample_parser.add_argument(
@@ -132,26 +138,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=list(sequence_accessions.BULK_REPORTS),
         help="bulk reports to refresh (default: all)",
     )
-    for key, (snapshot_path, manifest_path) in _BULK_REPORT_DEFAULTS.items():
+    for key, snapshot_path in bulk_report_snapshots.items():
         accessions_parser.add_argument(
             f"--{key}-snapshot", type=Path, default=snapshot_path, help=f"{key} bulk report"
         )
         accessions_parser.add_argument(
             f"--{key}-manifest-path",
             type=Path,
-            default=manifest_path,
+            default=bulk_report_manifests[key],
             help=f"{key} snapshot manifest",
         )
     accessions_parser.add_argument(
-        "--id-lists-dir", type=Path, default=ID_LISTS_DIR, help="per-taxon-key ID lists"
+        "--id-lists-dir", type=Path, default=defaults.id_lists_dir, help="per-taxon-key ID lists"
     )
     accessions_parser.add_argument(
-        "--atb", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata table"
+        "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
     accessions_parser.add_argument(
         "--output-dir",
         type=Path,
-        default=SEQUENCE_ACCESSIONS_DIR,
+        default=defaults.sequence_accessions_dir,
         help="directory for the sequence-accession intermediates",
     )
     index_parser = steps.add_parser(
@@ -163,21 +169,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     index_parser.add_argument(
-        "--id-lists-dir", type=Path, default=ID_LISTS_DIR, help="per-taxon-key ID lists"
+        "--id-lists-dir", type=Path, default=defaults.id_lists_dir, help="per-taxon-key ID lists"
     )
     index_parser.add_argument(
-        "--atb-path", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata table"
+        "--atb-path", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
     index_parser.add_argument(
         "--sequence-accessions-dir",
         type=Path,
-        default=SEQUENCE_ACCESSIONS_DIR,
+        default=defaults.sequence_accessions_dir,
         help="directory of the sequence-accession intermediates",
     )
     index_parser.add_argument(
-        "--output", type=Path, default=DEFAULT_INDEX_TSV, help="output index path"
+        "--output", type=Path, default=defaults.index_output, help="output index path"
     )
-    for key, manifest_path in _INDEX_MANIFEST_DEFAULTS.items():
+    for key, manifest_path in index_manifests.items():
         index_parser.add_argument(
             f"--{key}-manifest-path",
             type=Path,
@@ -186,15 +192,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     args = parser.parse_args(argv)
 
+    if args.step == "all":
+        try:
+            orchestrator.resolve_steps(args.from_step, args.to_step)
+        except ValueError as error:
+            all_parser.error(str(error))
+        return orchestrator.prepare_all(
+            from_step=args.from_step,
+            to_step=args.to_step,
+            no_subset=args.no_subset,
+        )
     if args.step == "index":
         return biosample_index.prepare(
             id_lists_dir=args.id_lists_dir,
             atb_path=args.atb_path,
             sequence_accessions_dir=args.sequence_accessions_dir,
             output_path=args.output,
-            manifest_paths={
-                key: getattr(args, f"{key}_manifest_path") for key in _INDEX_MANIFEST_DEFAULTS
-            },
+            manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in index_manifests},
         )
     if args.step == "accessions":
         return sequence_accessions.prepare(

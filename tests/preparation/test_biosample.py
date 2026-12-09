@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import gzip
 import os
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -27,25 +28,12 @@ _RECORDS = [
 ]
 
 
-def _write_dmp(path: Path, pairs: list[tuple[int, int]]) -> Path:
-    path.write_text("".join(f"{a}\t|\t{b}\t|\tspecies\t|\n" for a, b in pairs), encoding="utf-8")
-    return path
-
-
-def _write_dump(path: Path, records: list[tuple[str, str, str]]) -> Path:
-    body = "".join(
-        f'<BioSample accession="{accession}"><Description>'
-        f'<Organism taxonomy_id="{taxid}" taxonomy_name="{name}"/>'
-        "</Description></BioSample>\n"
-        for accession, taxid, name in records
-    )
-    xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n{body}</BioSampleSet>\n'
-    path.write_bytes(gzip.compress(xml.encode("utf-8")))
-    return path
-
-
 @pytest.fixture
-def inputs(tmp_path: Path) -> dict[str, Path]:
+def inputs(
+    tmp_path: Path,
+    write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
+    write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
+) -> dict[str, Path]:
     atb_path = tmp_path / "atb.tsv"
     atb_path.write_text(
         "accession\tatb_species\tatb_hq\n"
@@ -54,10 +42,10 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
         encoding="utf-8",
     )
     return {
-        "dump_path": _write_dump(tmp_path / "biosample_set.xml.gz", _RECORDS),
+        "dump_path": write_biosample_dump(tmp_path / "biosample_set.xml.gz", _RECORDS),
         "atb_path": atb_path,
-        "nodes_dmp": _write_dmp(tmp_path / "nodes.dmp", _NODES),
-        "merged_dmp": _write_dmp(tmp_path / "merged.dmp", _MERGED),
+        "nodes_dmp": write_dmp(tmp_path / "nodes.dmp", _NODES),
+        "merged_dmp": write_dmp(tmp_path / "merged.dmp", _MERGED),
     }
 
 
@@ -129,11 +117,12 @@ def test_build_keeps_previous_outputs_when_a_later_write_fails(
     inputs: dict[str, Path],
     fixture_taxon_registry: TaxonRegistry,
     monkeypatch: pytest.MonkeyPatch,
+    write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> None:
     out = tmp_path / "out"
     _build(inputs, out, fixture_taxon_registry)
     before = {path: path.read_bytes() for path in out.rglob("*") if path.is_file()}
-    _write_dump(inputs["dump_path"], _RECORDS[:1])
+    write_biosample_dump(inputs["dump_path"], _RECORDS[:1])
 
     def fail_write(self: SnapshotManifest, path: Path) -> None:
         raise OSError("disk full")
@@ -168,14 +157,7 @@ def _prepare(inputs: dict[str, Path], out: Path, *extra: str) -> int:
     )
 
 
-@pytest.fixture
-def _fixture_registry(
-    monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
-) -> None:
-    monkeypatch.setattr(biosample, "load_taxon_registry", lambda: fixture_taxon_registry)
-
-
-@pytest.mark.usefixtures("_fixture_registry")
+@pytest.mark.usefixtures("fixture_registry")
 def test_prepare_biosample_dates_the_snapshot_by_the_dump_modification_time(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
@@ -189,7 +171,7 @@ def test_prepare_biosample_dates_the_snapshot_by_the_dump_modification_time(
     assert (tmp_path / "out" / "prepare_biosample.log").exists()
 
 
-@pytest.mark.usefixtures("_fixture_registry")
+@pytest.mark.usefixtures("fixture_registry")
 def test_prepare_biosample_logs_and_returns_nonzero_on_missing_atb(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
@@ -202,7 +184,7 @@ def test_prepare_biosample_logs_and_returns_nonzero_on_missing_atb(
     assert "missing.tsv" in (out / "prepare_biosample.log").read_text(encoding="utf-8")
 
 
-@pytest.mark.usefixtures("_fixture_registry")
+@pytest.mark.usefixtures("fixture_registry")
 def test_prepare_biosample_without_subset_writes_neither_subset_nor_manifest(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:

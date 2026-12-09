@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import gzip
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from baccurate.preparation import biosample, biosample_index
+from baccurate.taxon_registry.registry import TaxonRegistry
+
+
+@pytest.fixture
+def fixture_registry(
+    monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
+) -> None:
+    for module in (biosample, biosample_index):
+        monkeypatch.setattr(module, "load_taxon_registry", lambda: fixture_taxon_registry)
+
+
+@pytest.fixture
+def write_dmp() -> Callable[[Path, list[tuple[int, int]]], Path]:
+    def write(path: Path, pairs: list[tuple[int, int]]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(f"{a}\t|\t{b}\t|\tspecies\t|\n" for a, b in pairs), encoding="utf-8"
+        )
+        return path
+
+    return write
+
+
+@pytest.fixture
+def write_biosample_dump() -> Callable[[Path, list[tuple[str, str, str]]], Path]:
+    def write(path: Path, records: list[tuple[str, str, str]]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = "".join(
+            f'<BioSample accession="{accession}"><Description>'
+            f'<Organism taxonomy_id="{taxid}" taxonomy_name="{name}"/>'
+            "</Description></BioSample>\n"
+            for accession, taxid, name in records
+        )
+        xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n{body}</BioSampleSet>\n'
+        path.write_bytes(gzip.compress(xml.encode("utf-8")))
+        return path
+
+    return write

@@ -110,6 +110,16 @@ The [NCBI taxonomy dump](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/) (`nodes.dmp
 `merged.dmp`) goes in `data/reference/taxonomy/`. Then run:
 
 ```bash
+uv run baccurate-prepare all
+```
+
+This runs the four preparation steps in order (`atb`, `biosample`, `accessions`, `index`). Use
+`--from <step>` and `--to <step>` to run a contiguous slice of steps, or `--no-subset` to skip
+writing the filtered BioSample XML and its snapshot manifest.
+
+You can also run any step on its own (see `--help` on each subcommand for path and report options):
+
+```bash
 uv run baccurate-prepare atb
 uv run baccurate-prepare biosample
 uv run baccurate-prepare accessions
