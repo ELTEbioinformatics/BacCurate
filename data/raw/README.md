@@ -35,7 +35,7 @@ This folder contains immutable pipeline inputs.
 
 - `atb_2025-05.tsv.gz` - Normalized AllTheBacteria 2025-05 metadata table (`accession`,
   `atb_species`, `atb_hq`), generated from `atb_2025-05/species_calls.tsv.gz` with
-  `scripts/build_atb_metadata.py`.
+  `uv run baccurate-prepare atb`.
 
 - `id_lists/` - One `<taxon_key>.tsv` per NCBI taxonomy query, written by
   `scripts/parse_biosample_xml.py`. Its `manifest.tsv` records the taxon keys and their

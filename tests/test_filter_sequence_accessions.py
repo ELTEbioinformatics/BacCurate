@@ -252,9 +252,13 @@ def test_main_filters_with_id_lists_union_registered_atb_scope(
     monkeypatch.setattr(filter_sequence_accessions, "DEFAULT_ATB_METADATA", atb_path)
     monkeypatch.setattr(filter_sequence_accessions, "ID_LISTS_DIR", id_lists_dir)
     monkeypatch.setattr(filter_sequence_accessions, "SEQUENCE_ACCESSIONS_DIR", output_dir)
-    monkeypatch.setattr(filter_sequence_accessions, "SRA_SNAPSHOT_PATH", sra_snapshot)
-    monkeypatch.setattr(filter_sequence_accessions, "GENBANK_SNAPSHOT_PATH", genbank_snapshot)
-    monkeypatch.setattr(filter_sequence_accessions, "REFSEQ_SNAPSHOT_PATH", refseq_snapshot)
+    monkeypatch.setattr(filter_sequence_accessions, "DEFAULT_SRA_SNAPSHOT_PATH", sra_snapshot)
+    monkeypatch.setattr(
+        filter_sequence_accessions, "DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH", genbank_snapshot
+    )
+    monkeypatch.setattr(
+        filter_sequence_accessions, "DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH", refseq_snapshot
+    )
     monkeypatch.setattr(filter_sequence_accessions, "BULK_REPORTS", reports)
 
     assert filter_sequence_accessions.main() == 0

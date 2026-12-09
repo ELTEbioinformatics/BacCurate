@@ -110,6 +110,7 @@ The [NCBI taxonomy dump](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/) (`nodes.dmp
 `merged.dmp`) goes in `data/reference/taxonomy/`. Then run:
 
 ```bash
+uv run baccurate-prepare atb
 uv run python scripts/parse_biosample_xml.py
 uv run python scripts/filter_sequence_accessions.py
 uv run python scripts/build_biosample_index.py

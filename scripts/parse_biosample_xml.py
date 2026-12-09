@@ -19,19 +19,18 @@ from lxml import etree
 from baccurate.adapters.compressed_io import open_binary, open_text
 from baccurate.paths import (
     DEFAULT_ATB_METADATA,
+    DEFAULT_BIOSAMPLE_DUMP_PATH,
     DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
+    DEFAULT_MERGED_DMP,
     DEFAULT_NODES_DMP,
     ID_LISTS_DIR,
-    RAW_DIR,
 )
+from baccurate.preparation.atb import load_registered_atb_accessions
 from baccurate.provenance.sha256 import sha256_file
-from baccurate.taxon_registry.atb_metadata import load_registered_atb_accessions
 from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
 log = logging.getLogger("parse_biosample_xml")
 
-DEFAULT_DUMP = RAW_DIR / "biosample_set.xml.gz"
-DEFAULT_MERGED_DMP = DEFAULT_NODES_DMP.parent / "merged.dmp"
 PROGRESS_EVERY = 2_000_000
 
 
@@ -209,7 +208,11 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
-        "dump", nargs="?", type=Path, default=DEFAULT_DUMP, help="BioSample dump (.xml or .xml.gz)"
+        "dump",
+        nargs="?",
+        type=Path,
+        default=DEFAULT_BIOSAMPLE_DUMP_PATH,
+        help="BioSample dump (.xml or .xml.gz)",
     )
     ap.add_argument("--atb", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata TSV")
     ap.add_argument("--nodes-dmp", type=Path, default=DEFAULT_NODES_DMP)

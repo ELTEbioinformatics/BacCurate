@@ -18,29 +18,28 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
+from baccurate.adapters.script_logging import script_logging
 from baccurate.extraction.bioproject import well_formed_bioproject_accession
 from baccurate.paths import (
     DEFAULT_ATB_METADATA,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
+    DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
     DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
+    DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
     DEFAULT_SRA_MANIFEST_PATH,
+    DEFAULT_SRA_SNAPSHOT_PATH,
     ID_LISTS_DIR,
-    RAW_DIR,
     SEQUENCE_ACCESSIONS_DIR,
 )
+from baccurate.preparation.atb import load_registered_atb_accessions
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.run.logging import script_logging
-from baccurate.taxon_registry.atb_metadata import load_registered_atb_accessions
 from baccurate.taxon_registry.registry import load_taxon_registry
 
 log = logging.getLogger("filter_sequence_accessions")
 
 # --- Constants ---
 
-SRA_SNAPSHOT_PATH = RAW_DIR / "SRA_Accessions.tab"
-GENBANK_SNAPSHOT_PATH = RAW_DIR / "assembly_summary_genbank.txt"
-REFSEQ_SNAPSHOT_PATH = RAW_DIR / "assembly_summary_refseq.txt"
 SRA_SUBMISSION_PROJECT_TYPES = frozenset({"RUN", "EXPERIMENT"})
 MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
 
@@ -370,9 +369,9 @@ BULK_REPORTS = {
 def main() -> int:
     """Filter all reports and write intermediate tables and snapshot manifests."""
     report_paths = {
-        "sra": SRA_SNAPSHOT_PATH,
-        "genbank": GENBANK_SNAPSHOT_PATH,
-        "refseq": REFSEQ_SNAPSHOT_PATH,
+        "sra": DEFAULT_SRA_SNAPSHOT_PATH,
+        "genbank": DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
+        "refseq": DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
     }
     SEQUENCE_ACCESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     with script_logging(log, SEQUENCE_ACCESSIONS_DIR.parent / "filter_sequence_accessions.log"):

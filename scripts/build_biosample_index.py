@@ -19,6 +19,7 @@ from pathlib import Path
 import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
+from baccurate.adapters.script_logging import script_logging
 from baccurate.paths import (
     DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_ATB_METADATA,
@@ -30,10 +31,9 @@ from baccurate.paths import (
     ID_LISTS_DIR,
     SEQUENCE_ACCESSIONS_DIR,
 )
+from baccurate.preparation.atb import load_atb_index_data
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotManifest
-from baccurate.run.logging import script_logging
-from baccurate.taxon_registry.atb_metadata import load_atb_index_data
 from baccurate.taxon_registry.registry import load_taxon_registry
 from baccurate.taxon_registry.species_label_matching import NA
 

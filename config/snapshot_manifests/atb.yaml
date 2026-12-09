@@ -1,0 +1,8 @@
+snapshot_id: allthebacteria-species-calls-2025-05
+provider: AllTheBacteria
+url: https://osf.io/download/699f15825f818865268accd2/
+retrieved_on: 2026-12-08
+snapshot_as_of: null
+file:
+  name: species_calls.tsv.gz
+  sha256: 2d8d5174f08749b38229497c30af7fa0f78666ed6200345669b49ec814bb3456
