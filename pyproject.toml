@@ -42,6 +42,7 @@ Issues = "https://github.com/ELTEbioinformatics/BacCurate/issues"
 
 [project.scripts]
 baccurate = "baccurate.run.main:main"
+baccurate-prepare = "baccurate.preparation.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -73,4 +74,3 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["E501"]
-"scripts/*" = ["E501", "E702", "B905", "B023"]
