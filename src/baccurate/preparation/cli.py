@@ -14,11 +14,24 @@ from baccurate.paths import (
     DEFAULT_BIOSAMPLE_DUMP_PATH,
     DEFAULT_BIOSAMPLE_MANIFEST_PATH,
     DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
+    DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
+    DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
     DEFAULT_MERGED_DMP,
     DEFAULT_NODES_DMP,
+    DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
+    DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
+    DEFAULT_SRA_MANIFEST_PATH,
+    DEFAULT_SRA_SNAPSHOT_PATH,
     ID_LISTS_DIR,
+    SEQUENCE_ACCESSIONS_DIR,
 )
-from baccurate.preparation import atb, biosample
+from baccurate.preparation import atb, biosample, sequence_accessions
+
+_BULK_REPORT_DEFAULTS = {
+    "sra": (DEFAULT_SRA_SNAPSHOT_PATH, DEFAULT_SRA_MANIFEST_PATH),
+    "genbank": (DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
+    "refseq": (DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
+}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -95,8 +108,54 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the UTC date of the dump's modification time",
     )
+    accessions_parser = steps.add_parser(
+        "accessions",
+        help="filter the SRA, GenBank, and RefSeq bulk reports to the BioSample accessions",
+        description=(
+            "Write the sequence-accession and BioProject intermediates and snapshot manifest of "
+            "each selected bulk report, keeping records whose BioSample is in an ID list or maps "
+            "to a registered taxon in the ATB metadata."
+        ),
+    )
+    accessions_parser.add_argument(
+        "--reports",
+        nargs="+",
+        choices=sequence_accessions.BULK_REPORTS,
+        default=list(sequence_accessions.BULK_REPORTS),
+        help="bulk reports to refresh (default: all)",
+    )
+    for key, (snapshot_path, manifest_path) in _BULK_REPORT_DEFAULTS.items():
+        accessions_parser.add_argument(
+            f"--{key}-snapshot", type=Path, default=snapshot_path, help=f"{key} bulk report"
+        )
+        accessions_parser.add_argument(
+            f"--{key}-manifest-path",
+            type=Path,
+            default=manifest_path,
+            help=f"{key} snapshot manifest",
+        )
+    accessions_parser.add_argument(
+        "--id-lists-dir", type=Path, default=ID_LISTS_DIR, help="per-taxon-key ID lists"
+    )
+    accessions_parser.add_argument(
+        "--atb", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata table"
+    )
+    accessions_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=SEQUENCE_ACCESSIONS_DIR,
+        help="directory for the sequence-accession intermediates",
+    )
     args = parser.parse_args(argv)
 
+    if args.step == "accessions":
+        return sequence_accessions.prepare(
+            snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},
+            manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in args.reports},
+            id_lists_dir=args.id_lists_dir,
+            atb_path=args.atb,
+            output_dir=args.output_dir,
+        )
     if args.step == "biosample":
         return biosample.prepare(
             dump_path=args.dump,

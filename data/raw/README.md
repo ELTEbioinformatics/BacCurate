@@ -45,8 +45,9 @@ This folder contains immutable pipeline inputs.
 - `sequence_accessions/` - Compressed two-column intermediate files generated
   from the SRA, GenBank Assembly, and RefSeq Assembly bulk reports:
   `sra_runs.tsv.gz`, `genbank_assemblies.tsv.gz`, `refseq_assemblies.tsv.gz`,
-  `sra_bioprojects.tsv.gz`, and `genbank_bioprojects.tsv.gz`.
+  `sra_bioprojects.tsv.gz`, and `genbank_bioprojects.tsv.gz`. Written by
+  `uv run baccurate-prepare accessions`; pass `--reports` to refresh only some of them.
 
 - `SRA_Accessions.tab`, `assembly_summary_genbank.txt`, and `assembly_summary_refseq.txt` - Additional metadata 
-  downloaded from NCBI and processed by `scripts/filter_sequence_accessions.py`.
+  downloaded from NCBI and processed by `uv run baccurate-prepare accessions`.
 
