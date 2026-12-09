@@ -16,6 +16,7 @@ from baccurate.paths import (
     DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
+    DEFAULT_INDEX_TSV,
     DEFAULT_MERGED_DMP,
     DEFAULT_NODES_DMP,
     DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
@@ -25,12 +26,19 @@ from baccurate.paths import (
     ID_LISTS_DIR,
     SEQUENCE_ACCESSIONS_DIR,
 )
-from baccurate.preparation import atb, biosample, sequence_accessions
+from baccurate.preparation import atb, biosample, biosample_index, sequence_accessions
 
 _BULK_REPORT_DEFAULTS = {
     "sra": (DEFAULT_SRA_SNAPSHOT_PATH, DEFAULT_SRA_MANIFEST_PATH),
     "genbank": (DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
     "refseq": (DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
+}
+_INDEX_MANIFEST_DEFAULTS = {
+    "biosample": DEFAULT_BIOSAMPLE_MANIFEST_PATH,
+    "sra": DEFAULT_SRA_MANIFEST_PATH,
+    "genbank": DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
+    "refseq": DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
+    "atb": DEFAULT_ATB_MANIFEST_PATH,
 }
 
 
@@ -146,8 +154,48 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=SEQUENCE_ACCESSIONS_DIR,
         help="directory for the sequence-accession intermediates",
     )
+    index_parser = steps.add_parser(
+        "index",
+        help="assemble the BioSample index",
+        description=(
+            "Join the ID lists, the registered ATB accessions, and the sequence-accession "
+            "intermediates into one row per BioSample accession."
+        ),
+    )
+    index_parser.add_argument(
+        "--id-lists-dir", type=Path, default=ID_LISTS_DIR, help="per-taxon-key ID lists"
+    )
+    index_parser.add_argument(
+        "--atb-path", type=Path, default=DEFAULT_ATB_METADATA, help="ATB metadata table"
+    )
+    index_parser.add_argument(
+        "--sequence-accessions-dir",
+        type=Path,
+        default=SEQUENCE_ACCESSIONS_DIR,
+        help="directory of the sequence-accession intermediates",
+    )
+    index_parser.add_argument(
+        "--output", type=Path, default=DEFAULT_INDEX_TSV, help="output index path"
+    )
+    for key, manifest_path in _INDEX_MANIFEST_DEFAULTS.items():
+        index_parser.add_argument(
+            f"--{key}-manifest-path",
+            type=Path,
+            default=manifest_path,
+            help=f"{biosample_index.MANIFEST_LABELS[key]} snapshot manifest",
+        )
     args = parser.parse_args(argv)
 
+    if args.step == "index":
+        return biosample_index.prepare(
+            id_lists_dir=args.id_lists_dir,
+            atb_path=args.atb_path,
+            sequence_accessions_dir=args.sequence_accessions_dir,
+            output_path=args.output,
+            manifest_paths={
+                key: getattr(args, f"{key}_manifest_path") for key in _INDEX_MANIFEST_DEFAULTS
+            },
+        )
     if args.step == "accessions":
         return sequence_accessions.prepare(
             snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},

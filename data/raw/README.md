@@ -6,8 +6,8 @@ This folder contains immutable pipeline inputs.
   `uv run baccurate-prepare biosample`.
 
 - `biosample_index.tsv.gz` - Contains one row for each BioSample accession selected by the NCBI
-  taxonomy queries or mapped to a registered taxon in the 2025-05 AllTheBacteria release. Its
-  columns are:
+  taxonomy queries or mapped to a registered taxon in the 2025-05 AllTheBacteria release, written
+  by `uv run baccurate-prepare index`. Its columns are:
   - `accession` - Pipeline-wide join key.
   - `taxon_biosample` - Taxon key from the BioSample `Organism`, or `NA` for records that
     appear only through AllTheBacteria.
@@ -40,7 +40,7 @@ This folder contains immutable pipeline inputs.
 
 - `id_lists/` - One `<taxon_key>.tsv` per NCBI taxonomy query, written by
   `uv run baccurate-prepare biosample`. Its `summary.tsv` records the taxon keys and their
-  taxids. Read by `scripts/build_biosample_index.py`.
+  taxids. Read by `uv run baccurate-prepare index`.
 
 - `sequence_accessions/` - Compressed two-column intermediate files generated
   from the SRA, GenBank Assembly, and RefSeq Assembly bulk reports:

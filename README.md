@@ -113,7 +113,7 @@ The [NCBI taxonomy dump](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/) (`nodes.dmp
 uv run baccurate-prepare atb
 uv run baccurate-prepare biosample
 uv run baccurate-prepare accessions
-uv run python scripts/build_biosample_index.py
+uv run baccurate-prepare index
 ```
 
 ## Usage

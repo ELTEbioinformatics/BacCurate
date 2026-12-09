@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import csv
 import gzip
-from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
+from baccurate.preparation import biosample_index
+from baccurate.preparation.cli import main
 from baccurate.provenance.snapshot_manifest import SnapshotManifest
 
 _MANIFEST_DATES = {
@@ -20,25 +20,15 @@ _MANIFEST_DATES = {
 }
 
 
-@pytest.fixture(scope="module")
-def build_biosample_index(load_script: Callable[[str], ModuleType]) -> ModuleType:
-    return load_script("build_biosample_index")
-
-
 def _write_gz_tsv(path: Path, rows: list[list[str]]) -> Path:
     text = "".join("\t".join(row) + "\n" for row in rows)
     path.write_bytes(gzip.compress(text.encode("utf-8")))
     return path
 
 
-def _run(
-    module: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    **manifest_dates: date,
-) -> Path:
+def _cli_args(tmp_path: Path, **manifest_dates: date) -> list[str]:
     id_lists_dir = tmp_path / "id_lists"
-    id_lists_dir.mkdir()
+    id_lists_dir.mkdir(exist_ok=True)
     (id_lists_dir / "summary.tsv").write_text(
         "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
         f"ecoli\t2026-07-09\t562 620\tbiosample.xml.gz\t4\tok\t{'0' * 64}\n",
@@ -69,24 +59,28 @@ def _run(
         ],
     )
 
-    seq_dir = tmp_path / "sequence_accessions"
-    seq_dir.mkdir()
-    seq_rows = {
+    sequence_accessions_dir = tmp_path / "sequence_accessions"
+    sequence_accessions_dir.mkdir(exist_ok=True)
+    sequence_rows = {
         "sra_runs.tsv.gz": [["SAMN_BOTH_REG", "SRR1,SRR2"]],
         "sra_bioprojects.tsv.gz": [["SAMN_BOTH_REG", "PRJNA1"]],
     }
-    for filename, column in module.SEQUENCE_ACCESSION_INTERMEDIATES:
-        _write_gz_tsv(seq_dir / filename, [["accession", column], *seq_rows.get(filename, [])])
-    monkeypatch.setattr(module, "SEQUENCE_ACCESSIONS_DIR", seq_dir)
+    for filename, column in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES:
+        _write_gz_tsv(
+            sequence_accessions_dir / filename,
+            [["accession", column], *sequence_rows.get(filename, [])],
+        )
 
-    output = tmp_path / "out" / "biosample_index.tsv.gz"
     args = [
+        "index",
         "--id-lists-dir",
         str(id_lists_dir),
         "--atb-path",
         str(atb_path),
+        "--sequence-accessions-dir",
+        str(sequence_accessions_dir),
         "--output",
-        str(output),
+        str(tmp_path / "out" / "biosample_index.tsv.gz"),
     ]
     for source, retrieved_on in (_MANIFEST_DATES | manifest_dates).items():
         manifest_path = tmp_path / f"{source}.yaml"
@@ -97,21 +91,16 @@ def _run(
             file={"name": f"{source}.dat", "sha256": "0" * 64},
         ).write(manifest_path)
         args += [f"--{source}-manifest-path", str(manifest_path)]
-
-    assert module.main(args) == 0
-    return output
+    return args
 
 
-def test_build_biosample_index_unifies_taxonomy_and_registered_atb_scope(
-    build_biosample_index: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output = _run(build_biosample_index, tmp_path, monkeypatch)
+def test_cli_unifies_taxonomy_and_registered_atb_scope(tmp_path: Path) -> None:
+    assert main(_cli_args(tmp_path)) == 0
 
-    with gzip.open(output, "rt", encoding="utf-8") as stream:
+    out = tmp_path / "out"
+    with gzip.open(out / "biosample_index.tsv.gz", "rt", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
-    columns = build_biosample_index.COLUMNS
+    columns = biosample_index.COLUMNS
     assert list(rows[0]) == columns
     ecoli = {"taxon_biosample": "ecoli", "taxid": "562", "organism_value": "Escherichia coli"}
     in_atb = {"in_atb": "true"}
@@ -133,12 +122,33 @@ def test_build_biosample_index_unifies_taxonomy_and_registered_atb_scope(
         accession: dict.fromkeys(columns, "NA") | {"accession": accession} | fields
         for accession, fields in expected.items()
     }
+    assert (out / "prepare_index.log").is_file()
 
 
-def test_build_biosample_index_rejects_ncbi_bulk_report_predating_biosample(
-    build_biosample_index: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_cli_replaces_the_previous_index_without_a_backup(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "biosample_index.tsv.gz").write_bytes(b"previous")
+
+    assert main(_cli_args(tmp_path)) == 0
+
+    assert (out / "biosample_index.tsv.gz").read_bytes() != b"previous"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "biosample_index.tsv.gz",
+        "prepare_index.log",
+    ]
+
+
+@pytest.mark.parametrize("source", ["sra", "genbank", "refseq"])
+def test_cli_keeps_the_previous_index_when_a_report_predates_biosample(
+    tmp_path: Path, source: str
 ) -> None:
-    with pytest.raises(ValueError, match=r"SRA metadata reference date .* predates BioSample"):
-        _run(build_biosample_index, tmp_path, monkeypatch, sra=date(2026, 7, 1))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "biosample_index.tsv.gz").write_bytes(b"previous")
+    predating = _MANIFEST_DATES["biosample"] - timedelta(days=1)
+
+    assert main(_cli_args(tmp_path, **{source: predating})) == 1
+
+    assert (out / "biosample_index.tsv.gz").read_bytes() == b"previous"
+    assert "predates BioSample" in (out / "prepare_index.log").read_text(encoding="utf-8")
