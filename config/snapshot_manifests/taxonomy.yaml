@@ -1,0 +1,12 @@
+snapshot_id: ncbi-taxonomy-2026-07-09
+provider: NCBI Taxonomy
+url: https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/
+retrieved_on: 2026-07-09
+snapshot_as_of: null
+files:
+- name: merged.dmp
+  sha256: e7d049704aea67ce3882a62702e3c67ef2fde7289aad5fa8a59c9ec466912848
+- name: names.dmp
+  sha256: 649222fbf766475941608ba4a7d92d9b28f3a394ba718fe95b428c0b2a656820
+- name: nodes.dmp
+  sha256: 410cb36900bf84f96f7728de7a389579a4594cbc65a78f4d94b1513a42f8f406

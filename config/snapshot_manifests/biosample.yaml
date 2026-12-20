@@ -1,8 +1,9 @@
-snapshot_id: ncbi-biosample-2026-07-09
-provider: NCBI BioSample
-url: https://ftp.ncbi.nlm.nih.gov/biosample/
+snapshot_id: baccurate-biosample-subset-2026-07-09
+provider: BacCurate
+url: null
 retrieved_on: 2026-07-09
 snapshot_as_of: null
+derived_from: ncbi-biosample-2026-07-09
 file:
   name: biosamples.xml.gz
   sha256: cf88ea61a287316f0d6d01a9518ebd1e0c42e257a4a3a722c0cf98ee023e1724

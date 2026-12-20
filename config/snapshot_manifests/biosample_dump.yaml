@@ -1,0 +1,8 @@
+snapshot_id: ncbi-biosample-2026-07-09
+provider: NCBI BioSample
+url: https://ftp.ncbi.nlm.nih.gov/biosample/
+retrieved_on: 2026-07-09
+snapshot_as_of: null
+file:
+  name: biosample_set.xml.gz
+  sha256: 7485f2606a6d846d95000089af6d4fb5f25214b338efc9fe82d9904d8881161d
