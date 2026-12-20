@@ -1,15 +1,15 @@
 # BacCurate
 
-[BacCurate](https://baccurate.org/) turns heterogeneous public sequencing metadata into a
-standardized resource for comparative genomics, genomic epidemiology, and One Health research.
+[BacCurate](https://baccurate.org/) turns public bacterial sequencing metadata into a standardised
+resource for comparative genomics and genomic epidemiology.
 
-This repository contains the source code that extracts and harmonizes
-[BioSample](https://www.ncbi.nlm.nih.gov/biosample) metadata. The dataset itself, and the
-documentation, are on the [website](https://baccurate.org/).
+This repository contains the source code that standardises
+[BioSample](https://www.ncbi.nlm.nih.gov/biosample) metadata. The fully processed dataset and the
+documentation are available at [baccurate.org](https://baccurate.org/#/).
 
 ### Samples covered
 
-As of the 2026-07-09 BioSample snapshot, ~1.5 million BioSample records are covered, including all
+As of the 2026-07-09 BioSample snapshot, 1.57 million BioSample records are covered, including all
 _ESKAPEE_ pathogens:
 
 - _Enterococcus faecium_
@@ -27,18 +27,15 @@ _ESKAPEE_ pathogens:
 2. The attribute-value pairs of interest from each record are selected.
 3. Values are resolved against the reference vocabularies in [`data/reference/`](data/reference):
    - **Isolation source**: Large Language Model (LLM) assisted mapping to a purpose-built controlled
-     vocabulary of 153 terms (`ontology/terms.tsv`), with
-     [SSSOM](https://mapping-commons.github.io/sssom/) mappings to external ontologies.
+     vocabulary of
+     [152 terms](https://github.com/ELTEbioinformatics/BacCurate/blob/main/data/reference/ontology/terms.tsv).
    - **Host organism**: mapped to [NCBI taxonomy](https://www.ncbi.nlm.nih.gov/taxonomy)
      (`taxonomy/`) taxids and scientific names.
    - **Geographic location**: mapped to the
      [INSDC Geographic Location Name List](https://www.ncbi.nlm.nih.gov/genbank/collab/country/) and
      [Natural Earth](https://www.naturalearthdata.com/) map units for coordinate-derived countries.
    - **Collection dates**: parsed with custom-built rules and normalized to
-     [ISO 8601](https://www.iso.org/iso-8601-date-and-time-format.html).
-
-LLMs are only used for isolation-source standardization, everything else is deterministic and driven
-by hand-curated rules.
+     [ISO 8601](https://www.iso.org/iso-8601-date-and-time-format.html) (yyyy-mm-dd).
 
 For more information on the methods and the interpretation of the output data,
 [read the full documentation here](https://baccurate.org/#/documentation) (_still WIP_).
@@ -80,96 +77,95 @@ Verify the installation:
 uv run baccurate --help
 ```
 
-### 3. Configuring API credentials (optional)
+### 3. Download and prepare input data
 
-By default, isolation-source standardization utilizes an OpenAI compatible API.
+Download all input files:
+
+```bash
+uv run baccurate-prepare download
+```
+
+Existing files are skipped by default; pass `--force` to overwrite. To fetch a subset only, pass
+specific snapshot IDs from the table below (for example
+`uv run baccurate-prepare download taxonomy atb`).
+
+The command fetches and places the following files (which can also be downloaded manually):
+
+| Snapshot ID  | Source                                                                                                                                  | Path                                                                          |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `biosample`  | [NCBI BioSample](https://ftp.ncbi.nlm.nih.gov/biosample/biosample_set.xml.gz)                                                           | `data/raw/biosample_set.xml.gz`                                               |
+| `bioproject` | [NCBI BioProject](https://ftp.ncbi.nlm.nih.gov/bioproject/bioproject.xml.gz)                                                            | `data/raw/bioproject.xml.gz`                                                  |
+| `atb`        | [AllTheBacteria](https://allthebacteria.org/) 2025-05 species calls ([OSF download](https://osf.io/download/699f15825f818865268accd2/)) | `data/raw/atb_2025-05/species_calls.tsv.gz`                                   |
+| `genbank`    | [NCBI GenBank assembly summary](https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_genbank.txt)                     | `data/raw/assembly_summary_genbank.txt`                                       |
+| `refseq`     | [NCBI RefSeq assembly summary](https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_refseq.txt)                       | `data/raw/assembly_summary_refseq.txt`                                        |
+| `sra`        | [NCBI SRA accessions](https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/SRA_Accessions.tab)                                             | `data/raw/SRA_Accessions.tab`                                                 |
+| `taxonomy`   | [NCBI Taxonomy dump](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdmp.zip)                                                              | `data/reference/taxonomy/` (`nodes.dmp`, `names.dmp`, `merged.dmp` extracted) |
+
+Finally, build the filtered BioSample subset, sample index, and snapshot manifests:
+
+```bash
+uv run baccurate-prepare all
+```
+
+See `uv run baccurate-prepare --help` for more information.
+
+### 4. Configure LLM credentials (optional)
+
+By default, isolation-source standardisation uses an OpenAI-compatible API.
 
 Create a `.env` file in the repository root with your API credentials:
 
 ```
 API_KEY="sk-..."
 SERVER="https://api.openai.com/v1"
-LLM_MODEL="gpt-4o-mini"
+LLM_MODEL="mistral-small3.2:24b"
 ```
 
-Use `--skip-llm` to process without LLMs.
-
-### 4. Setting up input data
-
-The starting dataset is assembled from:
-
-- [NCBI BioSample metadata](https://ftp.ncbi.nlm.nih.gov/biosample/) (`biosample_set.xml.gz`)
-- [AllTheBacteria](https://allthebacteria.org/) metadata (sylph/GTDB species profiling)
-- [NCBI Genbank metadata](https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_genbank.txt)
-- [NCBI RefSeq metadata](https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_refseq.txt)
-- [NCBI SRA metadata](https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/SRA_Accessions.tab)
-
-Place these in `data/raw`.
-
-The [NCBI taxonomy dump](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/) (`nodes.dmp`, `names.dmp`,
-`merged.dmp`) goes in `data/reference/taxonomy/`. Then run:
-
-```bash
-uv run baccurate-prepare all
-```
-
-This runs the four preparation steps in order (`atb`, `biosample`, `accessions`, `index`). Use
-`--from <step>` and `--to <step>` to run a contiguous slice of steps, or `--no-subset` to skip
-writing the filtered BioSample XML and its snapshot manifest.
-
-You can also run any step on its own (see `--help` on each subcommand for path and report options):
-
-```bash
-uv run baccurate-prepare atb
-uv run baccurate-prepare biosample
-uv run baccurate-prepare accessions
-uv run baccurate-prepare index
-```
+LLM responses are cached in `data/cache/llm_iso_cache.db` so repeated runs do not re-query
+previously seen values. To run without an LLM, omit `.env` or pass `--skip-llm`.
 
 ## Usage
 
-### Running all pipelines for each taxon
+Run `uv run baccurate --help` to see all options, including `--skip-llm`, `--run-name`, and
+`--debug`.
+
+### Run the full pipeline
 
 ```bash
 uv run baccurate
 ```
 
-Outputs are in `output/<timestamp>/`.
+Each run writes to `output/<timestamp>/`:
 
-### Specifying taxa
+- `<timestamp>.tsv`: the standardised dataset
+- `run_report.json`: summary counts and other diagnostics
+- `isolation_source_reasoning.jsonl`: per-value mapping rationale (LLM reasoning)
+- `prompts.txt`: prompts and model identifier used
+- `<timestamp>.log`: execution log
 
-You can provide taxon keywords defined in `config/taxa.yaml` to only process select taxa.
+### Specifying taxa or standardisation pipelines
+
+Pass taxon or group keywords from [`config/taxa.yaml`](config/taxa.yaml) to process a subset of
+taxa, and `--standardize` to run only specific pipelines (`host`, `date`, `loc`, `iso`):
 
 ```bash
-# Acinetobacter baumannii and Escherichia coli
+# Run all pipelines for Acinetobacter baumannii and Escherichia coli
 uv run baccurate abaumannii ecoli
-```
 
-### Specifying pipelines
-
-The `--standardize` option accepts `host`, `date`, `loc`, and `iso` (_host organism_, _collection
-date_, _geographical location_ and _isolation-source_).
-
-```bash
-# Collection date and geographical location standardization
+# Run only collection date and geographic location pipelines for Acinetobacter baumannii
 uv run baccurate abaumannii --standardize date loc
 ```
 
 ### Re-extracting metadata
 
-Extraction (selecting the attribute-value pairs of interest from the raw BioSample metadata) runs
-only if `output/extracted_metadata.tsv` does not exist.
-
-To re-extract, either delete it or specify a new filename:
+Attribute extraction from the raw BioSample XML runs only when `output/extracted_metadata.tsv` does
+not exist. To re-extract, delete this file, or pass a new path:
 
 ```bash
-uv run baccurate --extracted-metadata extracted_metadata_new.tsv
+uv run baccurate --extracted-metadata output/extracted_metadata_new.tsv
 ```
 
-### Debug mode
+## License
 
-Enable verbose logging:
-
-```bash
-uv run baccurate --debug
-```
+The source code is released under the [MIT License](LICENSE). The isolation-source vocabulary in
+`data/reference/ontology/` is released under [CC BY 4.0](data/reference/ontology/LICENSE).
