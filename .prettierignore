@@ -2,6 +2,6 @@
 .ruff_cache/
 .venv/
 data/
-docs/research/
 node_modules/
 output/
+config/snapshot_manifests/
