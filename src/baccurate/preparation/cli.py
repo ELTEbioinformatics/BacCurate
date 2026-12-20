@@ -12,6 +12,7 @@ from baccurate.preparation import (
     bioproject,
     biosample,
     biosample_index,
+    download,
     orchestrator,
     sequence_accessions,
     taxonomy,
@@ -29,6 +30,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Prepare the snapshots in data/raw for a BacCurate run.",
     )
     steps = parser.add_subparsers(dest="step", required=True)
+    download_parser = steps.add_parser(
+        "download",
+        help="download upstream snapshots to their default paths",
+        description=(
+            "Fetch the upstream NCBI and AllTheBacteria snapshots into data/raw/ and "
+            "data/reference/taxonomy/. Existing files are skipped unless --force is passed."
+        ),
+    )
+    download_parser.add_argument(
+        "snapshots",
+        nargs="*",
+        choices=download.SNAPSHOT_NAMES,
+        metavar="SNAPSHOT",
+        help=f"snapshots to download: {', '.join(download.SNAPSHOT_NAMES)} (default: all)",
+    )
+    download_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite snapshots that already exist",
+    )
     all_parser = steps.add_parser(
         "all",
         help="run the preparation steps in dependency order",
@@ -268,6 +289,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     args = parser.parse_args(argv)
 
+    if args.step == "download":
+        return download.prepare(
+            snapshots=args.snapshots or None,
+            paths=defaults,
+            force=args.force,
+        )
     if args.step == "all":
         try:
             orchestrator.resolve_steps(args.from_step, args.to_step)
