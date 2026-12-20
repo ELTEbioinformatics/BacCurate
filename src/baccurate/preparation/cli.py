@@ -83,8 +83,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "biosample",
         help="split the BioSample dump into ID lists and a filtered subset",
         description=(
-            "Write one ID list per taxon key from the NCBI BioSample dump, plus the subset XML of "
-            "records in a registered taxon or the ATB scope and its snapshot manifest."
+            "Write one ID list per taxon key from the NCBI BioSample dump and the dump's snapshot "
+            "manifest, plus the subset XML of records in a registered taxon or the ATB scope and "
+            "its snapshot manifest."
         ),
     )
     biosample_parser.add_argument(
@@ -109,13 +110,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     biosample_parser.add_argument(
         "--no-subset",
         action="store_true",
-        help="write only the ID lists, not the subset XML or its manifest",
+        help="skip the subset XML and its manifest",
     )
     biosample_parser.add_argument(
         "--manifest-path",
         type=Path,
         default=defaults.biosample_manifest,
-        help="snapshot manifest",
+        help="subset snapshot manifest",
+    )
+    biosample_parser.add_argument(
+        "--dump-manifest-path",
+        type=Path,
+        default=defaults.biosample_dump_manifest,
+        help="dump snapshot manifest",
     )
     biosample_parser.add_argument(
         "--retrieved-on",
@@ -227,6 +234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             id_lists_dir=args.id_lists_dir,
             subset_path=None if args.no_subset else args.subset,
             manifest_path=args.manifest_path,
+            dump_manifest_path=args.dump_manifest_path,
             retrieved_on=args.retrieved_on,
         )
     return atb.prepare(

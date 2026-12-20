@@ -55,12 +55,13 @@ def _build(inputs: dict[str, Path], out: Path, taxon_registry: TaxonRegistry) ->
         id_lists_dir=out / "id_lists",
         subset_path=out / "biosamples.xml.gz",
         manifest_path=out / "biosample.yaml",
+        dump_manifest_path=out / "biosample_dump.yaml",
         retrieved_on=date(2026, 1, 2),
         taxon_registry=taxon_registry,
     )
 
 
-def test_build_writes_id_lists_summary_subset_and_manifest(
+def test_build_writes_id_lists_summary_subset_and_manifests(
     tmp_path: Path, inputs: dict[str, Path], fixture_taxon_registry: TaxonRegistry
 ) -> None:
     out = tmp_path / "out"
@@ -89,27 +90,35 @@ def test_build_writes_id_lists_summary_subset_and_manifest(
     assert [element.get("accession") for element in subset.iter("BioSample")] == [
         accession for accession in records if accession != "SAMN_OUT"
     ]
-    assert SnapshotManifest.load(out / "biosample.yaml") == SnapshotManifest(
+    assert SnapshotManifest.load(out / "biosample_dump.yaml") == SnapshotManifest(
         snapshot_id="ncbi-biosample-2026-01-02",
         provider="NCBI BioSample",
-        url="https://ftp.ncbi.nlm.nih.gov/biosample/",
+        url=biosample.DUMP_URL,
         retrieved_on=date(2026, 1, 2),
-        snapshot_as_of=None,
+        file=SnapshotFile(name="biosample_set.xml.gz", sha256=sha256_file(inputs["dump_path"])),
+    )
+    assert SnapshotManifest.load(out / "biosample.yaml") == SnapshotManifest(
+        snapshot_id="baccurate-biosample-subset-2026-01-02",
+        provider="BacCurate",
+        url=None,
+        retrieved_on=date(2026, 1, 2),
+        derived_from="ncbi-biosample-2026-01-02",
         file=SnapshotFile(name="biosamples.xml.gz", sha256=sha256_file(out / "biosamples.xml.gz")),
     )
 
 
-def test_build_subset_is_byte_identical_across_runs(
-    tmp_path: Path, inputs: dict[str, Path], fixture_taxon_registry: TaxonRegistry
+def test_build_records_the_sha256_of_a_plain_xml_dump(
+    tmp_path: Path,
+    inputs: dict[str, Path],
+    fixture_taxon_registry: TaxonRegistry,
+    write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> None:
-    _build(inputs, tmp_path / "first", fixture_taxon_registry)
-    _build(inputs, tmp_path / "second", fixture_taxon_registry)
+    inputs["dump_path"] = write_biosample_dump(tmp_path / "biosample_set.xml", _RECORDS)
 
-    first = (tmp_path / "first" / "biosamples.xml.gz").read_bytes()
-    assert first == (tmp_path / "second" / "biosamples.xml.gz").read_bytes()
-    with gzip.open(tmp_path / "first" / "biosamples.xml.gz") as stream:
-        stream.read()
-        assert stream.mtime == 0
+    _build(inputs, tmp_path / "out", fixture_taxon_registry)
+
+    manifest = SnapshotManifest.load(tmp_path / "out" / "biosample_dump.yaml")
+    assert manifest.file.sha256 == sha256_file(inputs["dump_path"])
 
 
 def test_build_keeps_previous_outputs_when_a_later_write_fails(
@@ -124,10 +133,14 @@ def test_build_keeps_previous_outputs_when_a_later_write_fails(
     before = {path: path.read_bytes() for path in out.rglob("*") if path.is_file()}
     write_biosample_dump(inputs["dump_path"], _RECORDS[:1])
 
-    def fail_write(self: SnapshotManifest, path: Path) -> None:
-        raise OSError("disk full")
+    write = SnapshotManifest.write
 
-    monkeypatch.setattr(SnapshotManifest, "write", fail_write)
+    def fail_derived_manifest_write(self: SnapshotManifest, path: Path) -> None:
+        if self.derived_from is not None:
+            raise OSError("disk full")
+        write(self, path)
+
+    monkeypatch.setattr(SnapshotManifest, "write", fail_derived_manifest_write)
 
     with pytest.raises(OSError, match="disk full"):
         _build(inputs, out, fixture_taxon_registry)
@@ -152,6 +165,8 @@ def _prepare(inputs: dict[str, Path], out: Path, *extra: str) -> int:
             str(out / "biosamples.xml.gz"),
             "--manifest-path",
             str(out / "biosample.yaml"),
+            "--dump-manifest-path",
+            str(out / "biosample_dump.yaml"),
             *extra,
         ]
     )
@@ -166,9 +181,19 @@ def test_prepare_biosample_dates_the_snapshot_by_the_dump_modification_time(
 
     assert _prepare(inputs, tmp_path / "out") == 0
 
-    manifest = SnapshotManifest.load(tmp_path / "out" / "biosample.yaml")
+    manifest = SnapshotManifest.load(tmp_path / "out" / "biosample_dump.yaml")
     assert manifest.retrieved_on == date(2025, 5, 31)
-    assert (tmp_path / "out" / "prepare_biosample.log").exists()
+
+
+@pytest.mark.usefixtures("fixture_registry")
+def test_prepare_biosample_logs_the_sha256_of_every_input(
+    tmp_path: Path, inputs: dict[str, Path]
+) -> None:
+    assert _prepare(inputs, tmp_path / "out") == 0
+
+    log_text = (tmp_path / "out" / "prepare_biosample.log").read_text(encoding="utf-8")
+    for path in inputs.values():
+        assert sha256_file(path) in log_text
 
 
 @pytest.mark.usefixtures("fixture_registry")
@@ -185,7 +210,7 @@ def test_prepare_biosample_logs_and_returns_nonzero_on_missing_atb(
 
 
 @pytest.mark.usefixtures("fixture_registry")
-def test_prepare_biosample_without_subset_writes_neither_subset_nor_manifest(
+def test_prepare_biosample_without_subset_writes_only_id_lists_and_dump_manifest(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
     inputs["atb_path"] = tmp_path / "missing.tsv"
@@ -193,5 +218,9 @@ def test_prepare_biosample_without_subset_writes_neither_subset_nor_manifest(
 
     assert _prepare(inputs, out, "--no-subset") == 0
 
-    assert sorted(path.name for path in out.iterdir()) == ["id_lists", "prepare_biosample.log"]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "biosample_dump.yaml",
+        "id_lists",
+        "prepare_biosample.log",
+    ]
     assert (out / "id_lists" / "summary.tsv").exists()

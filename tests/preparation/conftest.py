@@ -41,7 +41,8 @@ def write_biosample_dump() -> Callable[[Path, list[tuple[str, str, str]]], Path]
             for accession, taxid, name in records
         )
         xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n{body}</BioSampleSet>\n'
-        path.write_bytes(gzip.compress(xml.encode("utf-8")))
+        data = xml.encode("utf-8")
+        path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
         return path
 
     return write

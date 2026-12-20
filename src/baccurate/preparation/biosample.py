@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import logging
 import zlib
 from collections import defaultdict, deque
 from contextlib import ExitStack
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from lxml import etree
 
-from baccurate.adapters.compressed_io import open_binary, open_deterministic_gzip_text
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
 from baccurate.preparation.atb import load_registered_atb_accessions
 from baccurate.preparation.staging import staged_outputs
@@ -24,6 +27,18 @@ log = logging.getLogger(__name__)
 PROGRESS_EVERY = 2_000_000
 ID_LIST_HEADER = "accession\ttaxid\torganism\n"
 SUMMARY_HEADER = "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
+DUMP_URL = "https://ftp.ncbi.nlm.nih.gov/biosample/"
+
+
+class _Sha256Reader:
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._stream.read(size)
+        self.digest.update(data)
+        return data
 
 
 def target_seeds(
@@ -101,7 +116,8 @@ def _stream(
     atb_scope: set[str],
     id_list_paths: dict[str, Path],
     subset_path: Path | None,
-) -> dict[str, int]:
+) -> tuple[dict[str, int], str]:
+    """Return (per-taxon counts, dump sha256)."""
     counts = dict.fromkeys(id_list_paths, 0)
     seen = 0
     subset_kept = 0
@@ -117,7 +133,12 @@ def _stream(
             subset = stack.enter_context(open_deterministic_gzip_text(subset_path))
             subset.write('<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n')
 
-        dump = stack.enter_context(open_binary(dump_path))
+        hashed_dump = _Sha256Reader(stack.enter_context(dump_path.open("rb")))
+        dump = (
+            stack.enter_context(gzip.GzipFile(fileobj=hashed_dump))
+            if dump_path.suffix == ".gz"
+            else hashed_dump
+        )
         for _event, element in etree.iterparse(
             dump, events=("end",), tag="BioSample", huge_tree=True
         ):
@@ -155,6 +176,9 @@ def _stream(
                 )
         if subset is not None:
             subset.write("</BioSampleSet>\n")
+        # Drain unread bytes so sha256 covers the full file.
+        while hashed_dump.read(1 << 20):
+            pass
 
     log.info(
         "done: %d records scanned, %d matched taxonomy, %d written to subset",
@@ -162,7 +186,7 @@ def _stream(
         sum(counts.values()),
         subset_kept,
     )
-    return counts
+    return counts, hashed_dump.digest.hexdigest()
 
 
 def _write_summary(
@@ -192,18 +216,23 @@ def build(
     id_lists_dir: Path,
     subset_path: Path | None,
     manifest_path: Path,
+    dump_manifest_path: Path,
     retrieved_on: date,
     taxon_registry: TaxonRegistry,
 ) -> None:
-    """Write ID lists, summary.tsv, and optional subset XML and manifest, or nothing."""
+    """Build ID lists, manifests, and optional subset atomically (all or nothing)."""
     if subset_path is not None and subset_path.suffix != ".gz":
         raise ValueError(f"{subset_path}: subset path must end with .gz")
     log.info("dump: %s (%d bytes)", dump_path, dump_path.stat().st_size)
+    log.info("input: %s | sha256: %s", nodes_dmp, sha256_file(nodes_dmp))
+    if merged_dmp.exists():
+        log.info("input: %s | sha256: %s", merged_dmp, sha256_file(merged_dmp))
     seeds, taxids_of = target_seeds(taxon_registry)
     closure = build_closure(nodes_dmp, merged_dmp, seeds)
 
     atb_scope: set[str] = set()
     if subset_path is not None:
+        log.info("input: %s | sha256: %s", atb_path, sha256_file(atb_path))
         log.info("loading ATB scope from %s", atb_path)
         atb_scope = load_registered_atb_accessions(atb_path, taxon_registry)
         log.info("ATB scope: %d accessions map to a registered taxon key", len(atb_scope))
@@ -211,18 +240,32 @@ def build(
     with staged_outputs() as stage:
         id_list_paths = {key: stage(id_lists_dir / f"{key}.tsv") for key in taxids_of}
         staged_subset_path = None if subset_path is None else stage(subset_path)
-        counts = _stream(dump_path, closure, atb_scope, id_list_paths, staged_subset_path)
+        counts, dump_sha256 = _stream(
+            dump_path, closure, atb_scope, id_list_paths, staged_subset_path
+        )
+        log.info("input: %s | sha256: %s", dump_path, dump_sha256)
         _write_summary(
             stage(id_lists_dir / "summary.tsv"), counts, taxids_of, id_list_paths, dump_path.name
         )
+        dump_snapshot_id = f"ncbi-biosample-{retrieved_on.isoformat()}"
+        SnapshotManifest(
+            snapshot_id=dump_snapshot_id,
+            provider="NCBI BioSample",
+            url=DUMP_URL,
+            retrieved_on=retrieved_on,
+            snapshot_as_of=None,
+            file=SnapshotFile(name=dump_path.name, sha256=dump_sha256),
+        ).write(stage(dump_manifest_path))
+        log.info("manifest: %s", dump_manifest_path)
         if staged_subset_path is not None:
             subset_sha256 = sha256_file(staged_subset_path)
             SnapshotManifest(
-                snapshot_id=f"ncbi-biosample-{retrieved_on.isoformat()}",
-                provider="NCBI BioSample",
-                url="https://ftp.ncbi.nlm.nih.gov/biosample/",
+                snapshot_id=f"baccurate-biosample-subset-{retrieved_on.isoformat()}",
+                provider="BacCurate",
+                url=None,
                 retrieved_on=retrieved_on,
                 snapshot_as_of=None,
+                derived_from=dump_snapshot_id,
                 file=SnapshotFile(name=subset_path.name, sha256=subset_sha256),
             ).write(stage(manifest_path))
             log.info("subset: %s | sha256: %s", subset_path, subset_sha256)
@@ -239,6 +282,7 @@ def prepare(
     id_lists_dir: Path,
     subset_path: Path | None,
     manifest_path: Path,
+    dump_manifest_path: Path,
     retrieved_on: date | None = None,
 ) -> int:
     """Run build with a log beside id_lists_dir and return the exit status.
@@ -257,6 +301,7 @@ def prepare(
                 id_lists_dir=id_lists_dir,
                 subset_path=subset_path,
                 manifest_path=manifest_path,
+                dump_manifest_path=dump_manifest_path,
                 retrieved_on=retrieved_on
                 or datetime.fromtimestamp(dump_path.stat().st_mtime, UTC).date(),
                 taxon_registry=load_taxon_registry(),

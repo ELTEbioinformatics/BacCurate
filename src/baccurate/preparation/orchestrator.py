@@ -11,6 +11,7 @@ from baccurate.paths import (
     DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_ATB_METADATA,
     DEFAULT_ATB_SNAPSHOT_PATH,
+    DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH,
     DEFAULT_BIOSAMPLE_DUMP_PATH,
     DEFAULT_BIOSAMPLE_MANIFEST_PATH,
     DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
@@ -41,6 +42,7 @@ class PreparationPaths:
     biosample_dump: Path = DEFAULT_BIOSAMPLE_DUMP_PATH
     biosample_subset: Path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
     biosample_manifest: Path = DEFAULT_BIOSAMPLE_MANIFEST_PATH
+    biosample_dump_manifest: Path = DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH
     nodes_dmp: Path = DEFAULT_NODES_DMP
     merged_dmp: Path = DEFAULT_MERGED_DMP
     id_lists_dir: Path = ID_LISTS_DIR
@@ -104,7 +106,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
         for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
     )
     biosample_required = [paths.biosample_dump, paths.nodes_dmp]
-    biosample_produced = [id_lists_summary]
+    biosample_produced = [id_lists_summary, paths.biosample_dump_manifest]
     if not no_subset:
         biosample_required.append(paths.atb_metadata)
         biosample_produced.extend((paths.biosample_subset, paths.biosample_manifest))
@@ -130,6 +132,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 id_lists_dir=paths.id_lists_dir,
                 subset_path=None if no_subset else paths.biosample_subset,
                 manifest_path=paths.biosample_manifest,
+                dump_manifest_path=paths.biosample_dump_manifest,
             ),
         ),
         "accessions": _Step(

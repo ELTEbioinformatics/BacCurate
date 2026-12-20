@@ -64,6 +64,7 @@ def fixture_paths(
         biosample_dump=raw / "biosample_set.xml.gz",
         biosample_subset=raw / "biosamples.xml.gz",
         biosample_manifest=manifests / "biosample.yaml",
+        biosample_dump_manifest=manifests / "biosample_dump.yaml",
         nodes_dmp=taxonomy / "nodes.dmp",
         merged_dmp=taxonomy / "merged.dmp",
         id_lists_dir=raw / "id_lists",
@@ -218,6 +219,7 @@ def test_prepare_all_no_subset_skips_subset_xml_and_biosample_manifest(
     )
 
     assert (fixture_paths.id_lists_dir / "summary.tsv").is_file()
+    assert fixture_paths.biosample_dump_manifest.is_file()
     assert not fixture_paths.biosample_subset.exists()
     assert not fixture_paths.biosample_manifest.exists()
 
