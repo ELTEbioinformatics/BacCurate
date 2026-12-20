@@ -152,6 +152,7 @@ def prepare(
     input_path: Path,
     output_path: Path,
     manifest_path: Path,
+    log_dir: Path | None = None,
     retrieved_on: date | None = None,
     snapshot_id: str = DEFAULT_SNAPSHOT_ID,
     url: str = DEFAULT_URL,
@@ -160,8 +161,9 @@ def prepare(
 
     retrieved_on defaults to the UTC date of the input's modification time.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, output_path.parent / "prepare_atb.log"):
+    log_dir = log_dir or output_path.parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    with script_logging(log, log_dir / "prepare_atb.log"):
         try:
             build(
                 input_path=input_path,

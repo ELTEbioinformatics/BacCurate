@@ -302,9 +302,10 @@ def prepare(
     manifest_paths: dict[str, Path],
     taxa_yaml_path: Path = TAXA_YAML,
     provenance_path: Path | None = None,
+    log_dir: Path | None = None,
 ) -> int:
     """Run build with a log beside output_path and return the exit status."""
-    log_dir = output_path.parent
+    log_dir = log_dir or output_path.parent
     log_dir.mkdir(parents=True, exist_ok=True)
     with script_logging(log, log_dir / "prepare_index.log"):
         try:

@@ -14,6 +14,7 @@ from pathlib import Path
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
 from baccurate.extraction.bioproject import well_formed_bioproject_accession
+from baccurate.paths import TAXA_YAML
 from baccurate.preparation.atb import load_registered_atb_accessions
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
@@ -345,9 +346,11 @@ def prepare(
     id_lists_dir: Path,
     atb_path: Path,
     output_dir: Path,
+    log_dir: Path | None = None,
+    taxa_yaml_path: Path = TAXA_YAML,
 ) -> int:
     """Run build with a log beside output_dir and return the exit status."""
-    log_dir = output_dir.parent
+    log_dir = log_dir or output_dir.parent
     log_dir.mkdir(parents=True, exist_ok=True)
     with script_logging(log, log_dir / "prepare_accessions.log"):
         try:
@@ -357,7 +360,7 @@ def prepare(
                 id_lists_dir=id_lists_dir,
                 atb_path=atb_path,
                 output_dir=output_dir,
-                taxon_registry=load_taxon_registry(),
+                taxon_registry=load_taxon_registry(taxa_yaml_path),
             )
         except (OSError, ValueError) as error:
             log.error("build failed: %s", error)

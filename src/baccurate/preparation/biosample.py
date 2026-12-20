@@ -16,6 +16,7 @@ from lxml import etree
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
+from baccurate.paths import TAXA_YAML
 from baccurate.preparation.atb import load_registered_atb_accessions
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
@@ -283,13 +284,15 @@ def prepare(
     subset_path: Path | None,
     manifest_path: Path,
     dump_manifest_path: Path,
+    log_dir: Path | None = None,
     retrieved_on: date | None = None,
+    taxa_yaml_path: Path = TAXA_YAML,
 ) -> int:
     """Run build with a log beside id_lists_dir and return the exit status.
 
     retrieved_on defaults to the UTC date of the dump's modification time.
     """
-    log_dir = id_lists_dir.parent
+    log_dir = log_dir or id_lists_dir.parent
     log_dir.mkdir(parents=True, exist_ok=True)
     with script_logging(log, log_dir / "prepare_biosample.log"):
         try:
@@ -304,7 +307,7 @@ def prepare(
                 dump_manifest_path=dump_manifest_path,
                 retrieved_on=retrieved_on
                 or datetime.fromtimestamp(dump_path.stat().st_mtime, UTC).date(),
-                taxon_registry=load_taxon_registry(),
+                taxon_registry=load_taxon_registry(taxa_yaml_path),
             )
         except (OSError, ValueError, EOFError, zlib.error, etree.XMLSyntaxError) as error:
             log.error("build failed: %s", error)

@@ -9,10 +9,12 @@ from pathlib import Path
 
 from baccurate.preparation import (
     atb,
+    bioproject,
     biosample,
     biosample_index,
     orchestrator,
     sequence_accessions,
+    taxonomy,
 )
 
 
@@ -54,6 +56,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="forward --no-subset to the biosample step when it is in range",
     )
+    taxonomy_parser = steps.add_parser(
+        "taxonomy",
+        help="record the NCBI Taxonomy dump files in a snapshot manifest",
+        description=(
+            "Hash nodes.dmp, names.dmp, and merged.dmp from the NCBI Taxonomy dump and write "
+            "their multi-file snapshot manifest."
+        ),
+    )
+    taxonomy_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
+    taxonomy_parser.add_argument("--names-dmp", type=Path, default=defaults.names_dmp)
+    taxonomy_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    taxonomy_parser.add_argument(
+        "--manifest-path",
+        type=Path,
+        default=defaults.taxonomy_manifest,
+        help="snapshot manifest",
+    )
+    taxonomy_parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=defaults.log_dir or defaults.index_output.parent,
+        help="directory for prepare_taxonomy.log",
+    )
+    taxonomy_parser.add_argument(
+        "--retrieved-on",
+        type=date.fromisoformat,
+        help="YYYY-MM-DD; defaults to the latest UTC modification date across the .dmp files",
+    )
+    taxonomy_parser.add_argument("--url", default=taxonomy.DEFAULT_URL)
     atb_parser = steps.add_parser(
         "atb",
         help="build the ATB metadata table and its snapshot manifest",
@@ -129,6 +160,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the UTC date of the dump's modification time",
     )
+    bioproject_parser = steps.add_parser(
+        "bioproject",
+        help="record the NCBI BioProject XML snapshot in a snapshot manifest",
+        description="Hash the NCBI BioProject XML snapshot and write its snapshot manifest.",
+    )
+    bioproject_parser.add_argument(
+        "--input",
+        type=Path,
+        default=defaults.bioproject_snapshot,
+        help="bioproject.xml.gz",
+    )
+    bioproject_parser.add_argument(
+        "--manifest-path",
+        type=Path,
+        default=defaults.bioproject_manifest,
+        help="snapshot manifest",
+    )
+    bioproject_parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=defaults.log_dir,
+        help="directory for prepare_bioproject.log (default: beside --input)",
+    )
+    bioproject_parser.add_argument(
+        "--retrieved-on",
+        type=date.fromisoformat,
+        help="YYYY-MM-DD; defaults to the UTC date of the input's modification time",
+    )
+    bioproject_parser.add_argument("--url", default=bioproject.DEFAULT_URL)
     accessions_parser = steps.add_parser(
         "accessions",
         help="filter the SRA, GenBank, and RefSeq bulk reports to the BioSample accessions",
@@ -190,6 +250,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     index_parser.add_argument(
         "--output", type=Path, default=defaults.index_output, help="output index path"
     )
+    index_parser.add_argument(
+        "--taxa-yaml", type=Path, default=defaults.taxa_yaml, help="taxon registry YAML"
+    )
+    index_parser.add_argument(
+        "--provenance-path",
+        type=Path,
+        default=defaults.index_provenance,
+        help="index provenance YAML (default: beside --output)",
+    )
     for key, manifest_path in index_manifests.items():
         index_parser.add_argument(
             f"--{key.replace('_', '-')}-manifest-path",
@@ -209,6 +278,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             to_step=args.to_step,
             no_subset=args.no_subset,
         )
+    if args.step == "taxonomy":
+        return taxonomy.prepare(
+            nodes_dmp=args.nodes_dmp,
+            names_dmp=args.names_dmp,
+            merged_dmp=args.merged_dmp,
+            manifest_path=args.manifest_path,
+            log_dir=args.log_dir,
+            retrieved_on=args.retrieved_on,
+            url=args.url,
+        )
     if args.step == "index":
         return biosample_index.prepare(
             id_lists_dir=args.id_lists_dir,
@@ -216,6 +295,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             sequence_accessions_dir=args.sequence_accessions_dir,
             output_path=args.output,
             manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in index_manifests},
+            taxa_yaml_path=args.taxa_yaml,
+            provenance_path=args.provenance_path,
         )
     if args.step == "accessions":
         return sequence_accessions.prepare(
@@ -224,6 +305,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             id_lists_dir=args.id_lists_dir,
             atb_path=args.atb,
             output_dir=args.output_dir,
+        )
+    if args.step == "bioproject":
+        return bioproject.prepare(
+            snapshot_path=args.input,
+            manifest_path=args.manifest_path,
+            log_dir=args.log_dir,
+            retrieved_on=args.retrieved_on,
+            url=args.url,
         )
     if args.step == "biosample":
         return biosample.prepare(

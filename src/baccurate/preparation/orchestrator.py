@@ -11,6 +11,8 @@ from baccurate.paths import (
     DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_ATB_METADATA,
     DEFAULT_ATB_SNAPSHOT_PATH,
+    DEFAULT_BIOPROJECT_MANIFEST_PATH,
+    DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
     DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH,
     DEFAULT_BIOSAMPLE_DUMP_PATH,
     DEFAULT_BIOSAMPLE_MANIFEST_PATH,
@@ -19,6 +21,7 @@ from baccurate.paths import (
     DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
     DEFAULT_INDEX_TSV,
     DEFAULT_MERGED_DMP,
+    DEFAULT_NAMES_DMP,
     DEFAULT_NODES_DMP,
     DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
@@ -27,10 +30,19 @@ from baccurate.paths import (
     DEFAULT_TAXONOMY_MANIFEST_PATH,
     ID_LISTS_DIR,
     SEQUENCE_ACCESSIONS_DIR,
+    TAXA_YAML,
 )
-from baccurate.preparation import atb, biosample, biosample_index, sequence_accessions
+from baccurate.preparation import (
+    atb,
+    bioproject,
+    biosample,
+    biosample_index,
+    sequence_accessions,
+    taxonomy,
+)
+from baccurate.provenance.biosample_index import provenance_path_for
 
-STEPS: tuple[str, ...] = ("atb", "biosample", "accessions", "index")
+STEPS: tuple[str, ...] = ("taxonomy", "atb", "biosample", "bioproject", "accessions", "index")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,8 +56,11 @@ class PreparationPaths:
     biosample_subset: Path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
     biosample_manifest: Path = DEFAULT_BIOSAMPLE_MANIFEST_PATH
     biosample_dump_manifest: Path = DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH
+    bioproject_snapshot: Path = DEFAULT_BIOPROJECT_SNAPSHOT_PATH
+    bioproject_manifest: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH
     taxonomy_manifest: Path = DEFAULT_TAXONOMY_MANIFEST_PATH
     nodes_dmp: Path = DEFAULT_NODES_DMP
+    names_dmp: Path = DEFAULT_NAMES_DMP
     merged_dmp: Path = DEFAULT_MERGED_DMP
     id_lists_dir: Path = ID_LISTS_DIR
     sra_snapshot: Path = DEFAULT_SRA_SNAPSHOT_PATH
@@ -55,7 +70,10 @@ class PreparationPaths:
     refseq_snapshot: Path = DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH
     refseq_manifest: Path = DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH
     sequence_accessions_dir: Path = SEQUENCE_ACCESSIONS_DIR
+    taxa_yaml: Path = TAXA_YAML
     index_output: Path = DEFAULT_INDEX_TSV
+    index_provenance: Path | None = None
+    log_dir: Path | None = None
 
     def bulk_report_snapshots(self) -> dict[str, Path]:
         return {
@@ -92,6 +110,8 @@ class _Step:
 
 
 def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step]:
+    log_dir = paths.log_dir or paths.index_output.parent
+    index_provenance = paths.index_provenance or provenance_path_for(paths.index_output)
     id_lists_summary = paths.id_lists_dir / "summary.tsv"
     bulk_snapshots = paths.bulk_report_snapshots()
     bulk_manifests = paths.bulk_report_manifests()
@@ -109,13 +129,24 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
         paths.sequence_accessions_dir / filename
         for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
     )
-    biosample_required = [paths.biosample_dump, paths.nodes_dmp]
+    biosample_required = [paths.taxa_yaml, paths.biosample_dump, paths.nodes_dmp]
     biosample_produced = [id_lists_summary, paths.biosample_dump_manifest]
     if not no_subset:
         biosample_required.append(paths.atb_metadata)
         biosample_produced.extend((paths.biosample_subset, paths.biosample_manifest))
 
     return {
+        "taxonomy": _Step(
+            required_files=(paths.nodes_dmp, paths.names_dmp, paths.merged_dmp),
+            produced_paths=(paths.taxonomy_manifest,),
+            run=lambda: taxonomy.prepare(
+                nodes_dmp=paths.nodes_dmp,
+                names_dmp=paths.names_dmp,
+                merged_dmp=paths.merged_dmp,
+                manifest_path=paths.taxonomy_manifest,
+                log_dir=log_dir,
+            ),
+        ),
         "atb": _Step(
             required_files=(paths.atb_snapshot,),
             produced_paths=(paths.atb_metadata, paths.atb_manifest),
@@ -123,6 +154,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 input_path=paths.atb_snapshot,
                 output_path=paths.atb_metadata,
                 manifest_path=paths.atb_manifest,
+                log_dir=log_dir,
             ),
         ),
         "biosample": _Step(
@@ -137,10 +169,26 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 subset_path=None if no_subset else paths.biosample_subset,
                 manifest_path=paths.biosample_manifest,
                 dump_manifest_path=paths.biosample_dump_manifest,
+                log_dir=log_dir,
+                taxa_yaml_path=paths.taxa_yaml,
+            ),
+        ),
+        "bioproject": _Step(
+            required_files=(paths.bioproject_snapshot,),
+            produced_paths=(paths.bioproject_manifest,),
+            run=lambda: bioproject.prepare(
+                snapshot_path=paths.bioproject_snapshot,
+                manifest_path=paths.bioproject_manifest,
+                log_dir=log_dir,
             ),
         ),
         "accessions": _Step(
-            required_files=(paths.atb_metadata, id_lists_summary, *bulk_snapshots.values()),
+            required_files=(
+                paths.taxa_yaml,
+                paths.atb_metadata,
+                id_lists_summary,
+                *bulk_snapshots.values(),
+            ),
             produced_paths=(*bulk_manifests.values(), *accession_outputs),
             run=lambda: sequence_accessions.prepare(
                 snapshot_paths=bulk_snapshots,
@@ -148,22 +196,28 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 id_lists_dir=paths.id_lists_dir,
                 atb_path=paths.atb_metadata,
                 output_dir=paths.sequence_accessions_dir,
+                log_dir=log_dir,
+                taxa_yaml_path=paths.taxa_yaml,
             ),
         ),
         "index": _Step(
             required_files=(
+                paths.taxa_yaml,
                 paths.atb_metadata,
                 id_lists_summary,
                 *index_manifests.values(),
                 *index_intermediates,
             ),
-            produced_paths=(paths.index_output,),
+            produced_paths=(paths.index_output, index_provenance),
             run=lambda: biosample_index.prepare(
                 id_lists_dir=paths.id_lists_dir,
                 atb_path=paths.atb_metadata,
                 sequence_accessions_dir=paths.sequence_accessions_dir,
                 output_path=paths.index_output,
                 manifest_paths=index_manifests,
+                taxa_yaml_path=paths.taxa_yaml,
+                provenance_path=index_provenance,
+                log_dir=log_dir,
             ),
         ),
     }
