@@ -4,20 +4,38 @@ import csv
 import gzip
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from baccurate.paths import TAXA_YAML
 from baccurate.preparation import biosample_index
 from baccurate.preparation.cli import main
-from baccurate.provenance.snapshot_manifest import SnapshotManifest
+from baccurate.provenance.biosample_index import (
+    MANIFEST_ROLES,
+    BiosampleIndexInputs,
+    BiosampleIndexOutput,
+    BiosampleIndexProvenance,
+    FileDigest,
+    ManifestRecord,
+)
+from baccurate.provenance.sha256 import sha256_file
+from baccurate.provenance.snapshot_manifest import (
+    MultiFileSnapshotManifest,
+    SnapshotFile,
+    SnapshotManifest,
+)
 
 _MANIFEST_DATES = {
     "biosample": date(2026, 7, 9),
+    "biosample_dump": date(2026, 7, 9),
+    "taxonomy": date(2026, 7, 9),
     "sra": date(2026, 7, 10),
     "genbank": date(2026, 7, 10),
     "refseq": date(2026, 7, 10),
     "atb": date(2025, 5, 1),
 }
+_PREDATING_BIOSAMPLE = _MANIFEST_DATES["biosample"] - timedelta(days=1)
 
 
 def _write_gz_tsv(path: Path, rows: list[list[str]]) -> Path:
@@ -26,14 +44,21 @@ def _write_gz_tsv(path: Path, rows: list[list[str]]) -> Path:
     return path
 
 
-def _cli_args(tmp_path: Path, **manifest_dates: date) -> list[str]:
+def _setup_inputs(
+    tmp_path: Path,
+    *,
+    biosample_derived_from: str | None = "test-biosample_dump",
+    **manifest_dates: date,
+) -> dict[str, Any]:
     id_lists_dir = tmp_path / "id_lists"
     id_lists_dir.mkdir(exist_ok=True)
     (id_lists_dir / "summary.tsv").write_text(
         "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
-        f"ecoli\t2026-07-09\t562 620\tbiosample.xml.gz\t4\tok\t{'0' * 64}\n",
+        f"ecoli\t2026-07-09\t562 620\tbiosample.xml.gz\t4\tok\t{'0' * 64}\n"
+        f"abaumannii\t2026-07-09\t470\tbiosample.xml.gz\t0\tok\t{'0' * 64}\n",
         encoding="utf-8",
     )
+    (id_lists_dir / "abaumannii.tsv").write_text("accession\ttaxid\torganism\n", encoding="utf-8")
     (id_lists_dir / "ecoli.tsv").write_text(
         "accession\ttaxid\torganism\n"
         + "".join(
@@ -71,26 +96,46 @@ def _cli_args(tmp_path: Path, **manifest_dates: date) -> list[str]:
             [["accession", column], *sequence_rows.get(filename, [])],
         )
 
+    manifest_paths: dict[str, Path] = {}
+    for role, retrieved_on in (_MANIFEST_DATES | manifest_dates).items():
+        fields = {"snapshot_id": f"test-{role}", "provider": "test", "retrieved_on": retrieved_on}
+        file = SnapshotFile(name=f"{role}.dat", sha256="0" * 64)
+        manifest = (
+            MultiFileSnapshotManifest(**fields, files=(file,))
+            if role == "taxonomy"
+            else SnapshotManifest(
+                **fields,
+                file=file,
+                derived_from=biosample_derived_from if role == "biosample" else None,
+            )
+        )
+        manifest_paths[role] = tmp_path / f"{role}.yaml"
+        manifest.write(manifest_paths[role])
+
+    return {
+        "id_lists_dir": id_lists_dir,
+        "atb_path": atb_path,
+        "sequence_accessions_dir": sequence_accessions_dir,
+        "output_path": tmp_path / "out" / "biosample_index.tsv.gz",
+        "manifest_paths": manifest_paths,
+    }
+
+
+def _cli_args(tmp_path: Path, **setup: Any) -> list[str]:
+    inputs = _setup_inputs(tmp_path, **setup)
     args = [
         "index",
         "--id-lists-dir",
-        str(id_lists_dir),
+        str(inputs["id_lists_dir"]),
         "--atb-path",
-        str(atb_path),
+        str(inputs["atb_path"]),
         "--sequence-accessions-dir",
-        str(sequence_accessions_dir),
+        str(inputs["sequence_accessions_dir"]),
         "--output",
-        str(tmp_path / "out" / "biosample_index.tsv.gz"),
+        str(inputs["output_path"]),
     ]
-    for source, retrieved_on in (_MANIFEST_DATES | manifest_dates).items():
-        manifest_path = tmp_path / f"{source}.yaml"
-        SnapshotManifest(
-            snapshot_id=f"test-{source}",
-            provider="test",
-            retrieved_on=retrieved_on,
-            file={"name": f"{source}.dat", "sha256": "0" * 64},
-        ).write(manifest_path)
-        args += [f"--{source}-manifest-path", str(manifest_path)]
+    for role, manifest_path in inputs["manifest_paths"].items():
+        args += [f"--{role.replace('_', '-')}-manifest-path", str(manifest_path)]
     return args
 
 
@@ -134,21 +179,116 @@ def test_cli_replaces_the_previous_index_without_a_backup(tmp_path: Path) -> Non
 
     assert (out / "biosample_index.tsv.gz").read_bytes() != b"previous"
     assert sorted(path.name for path in out.iterdir()) == [
+        "biosample_index.provenance.yaml",
         "biosample_index.tsv.gz",
         "prepare_index.log",
     ]
 
 
-@pytest.mark.parametrize("source", ["sra", "genbank", "refseq"])
-def test_cli_keeps_the_previous_index_when_a_report_predates_biosample(
-    tmp_path: Path, source: str
+@pytest.mark.parametrize(
+    ("setup", "expected_log"),
+    [
+        *(
+            ({source: _PREDATING_BIOSAMPLE}, "predates BioSample")
+            for source in ("sra", "genbank", "refseq")
+        ),
+        ({"biosample_derived_from": None}, "does not match BioSample Dump"),
+        ({"biosample_derived_from": "wrong-dump-id"}, "does not match BioSample Dump"),
+        (
+            {"biosample_dump": _PREDATING_BIOSAMPLE},
+            "does not match BioSample metadata reference date",
+        ),
+    ],
+)
+def test_cli_keeps_the_previous_index_when_manifests_disagree(
+    tmp_path: Path, setup: dict[str, Any], expected_log: str
 ) -> None:
     out = tmp_path / "out"
     out.mkdir()
     (out / "biosample_index.tsv.gz").write_bytes(b"previous")
-    predating = _MANIFEST_DATES["biosample"] - timedelta(days=1)
 
-    assert main(_cli_args(tmp_path, **{source: predating})) == 1
+    assert main(_cli_args(tmp_path, **setup)) == 1
 
     assert (out / "biosample_index.tsv.gz").read_bytes() == b"previous"
-    assert "predates BioSample" in (out / "prepare_index.log").read_text(encoding="utf-8")
+    assert expected_log in (out / "prepare_index.log").read_text(encoding="utf-8")
+
+
+def test_prepare_logs_input_digests_and_writes_portable_provenance(tmp_path: Path) -> None:
+    inputs = _setup_inputs(tmp_path)
+
+    assert biosample_index.prepare(**inputs) == 0
+
+    def digest(name: str) -> FileDigest:
+        return FileDigest(name=name, sha256=sha256_file(tmp_path / name))
+
+    provenance = BiosampleIndexProvenance.load(tmp_path / "out" / "biosample_index.provenance.yaml")
+    assert provenance == BiosampleIndexProvenance(
+        biosample_index=BiosampleIndexOutput(
+            name="biosample_index.tsv.gz", sha256=sha256_file(inputs["output_path"]), rows=5
+        ),
+        manifests={
+            role: ManifestRecord(snapshot_id=f"test-{role}", manifest_sha256=sha256_file(path))
+            for role, path in inputs["manifest_paths"].items()
+        },
+        inputs=BiosampleIndexInputs(
+            taxa_yaml_sha256=sha256_file(TAXA_YAML),
+            atb_metadata=digest("atb.tsv.gz"),
+            id_lists_summary=digest("id_lists/summary.tsv"),
+            id_lists=(digest("id_lists/ecoli.tsv"), digest("id_lists/abaumannii.tsv")),
+            sequence_accessions=tuple(
+                digest(f"sequence_accessions/{filename}")
+                for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
+            ),
+        ),
+    )
+
+    log_text = (tmp_path / "out" / "prepare_index.log").read_text(encoding="utf-8")
+    logged = [provenance.inputs.id_lists_summary, *provenance.inputs.id_lists]
+    assert all(file.sha256 in log_text for file in logged)
+    assert all(provenance.manifests[role].manifest_sha256 in log_text for role in MANIFEST_ROLES)
+
+
+def test_prepare_rolls_back_index_and_provenance_when_provenance_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _setup_inputs(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    provenance_path = out / "biosample_index.provenance.yaml"
+    inputs["output_path"].write_bytes(b"previous-index")
+    provenance_path.write_bytes(b"previous-provenance")
+
+    def _fail_write(self: BiosampleIndexProvenance, path: Path) -> None:
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(BiosampleIndexProvenance, "write", _fail_write)
+
+    assert biosample_index.prepare(**inputs) == 1
+
+    assert inputs["output_path"].read_bytes() == b"previous-index"
+    assert provenance_path.read_bytes() == b"previous-provenance"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "biosample_index.provenance.yaml",
+        "biosample_index.tsv.gz",
+        "prepare_index.log",
+    ]
+
+
+def test_prepare_respects_custom_taxa_yaml_and_provenance_path(
+    tmp_path: Path, standardization_fixture_resources
+) -> None:
+    custom_taxa = standardization_fixture_resources.taxon_registry
+    custom_provenance = tmp_path / "custom" / "index_prov.yaml"
+
+    assert (
+        biosample_index.prepare(
+            **_setup_inputs(tmp_path),
+            taxa_yaml_path=custom_taxa,
+            provenance_path=custom_provenance,
+        )
+        == 0
+    )
+
+    provenance = BiosampleIndexProvenance.load(custom_provenance)
+    assert provenance.inputs.taxa_yaml_sha256 == sha256_file(custom_taxa)
+    assert not (tmp_path / "out" / "biosample_index.provenance.yaml").exists()

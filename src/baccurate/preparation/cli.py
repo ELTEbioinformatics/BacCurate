@@ -192,7 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     for key, manifest_path in index_manifests.items():
         index_parser.add_argument(
-            f"--{key}-manifest-path",
+            f"--{key.replace('_', '-')}-manifest-path",
             type=Path,
             default=manifest_path,
             help=f"{biosample_index.MANIFEST_LABELS[key]} snapshot manifest",

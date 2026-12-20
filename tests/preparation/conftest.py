@@ -15,7 +15,9 @@ def fixture_registry(
     monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
 ) -> None:
     for module in (biosample, biosample_index):
-        monkeypatch.setattr(module, "load_taxon_registry", lambda: fixture_taxon_registry)
+        monkeypatch.setattr(
+            module, "load_taxon_registry", lambda _path=None: fixture_taxon_registry
+        )
 
 
 @pytest.fixture

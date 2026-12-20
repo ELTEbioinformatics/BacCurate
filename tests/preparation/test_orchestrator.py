@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import gzip
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from baccurate.preparation import biosample_index, orchestrator
 from baccurate.preparation.cli import main
 from baccurate.preparation.orchestrator import PreparationPaths, prepare_all
+from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotFile
 
 _SPECIES_CALLS_HEADER = ["sample_accession", "scientific_name", "sylph_species", "HQ"]
 _SRA_COLUMNS = [
@@ -65,6 +67,7 @@ def fixture_paths(
         biosample_subset=raw / "biosamples.xml.gz",
         biosample_manifest=manifests / "biosample.yaml",
         biosample_dump_manifest=manifests / "biosample_dump.yaml",
+        taxonomy_manifest=manifests / "taxonomy.yaml",
         nodes_dmp=taxonomy / "nodes.dmp",
         merged_dmp=taxonomy / "merged.dmp",
         id_lists_dir=raw / "id_lists",
@@ -89,6 +92,13 @@ def fixture_paths(
     write_biosample_dump(paths.biosample_dump, _BIOSAMPLE_RECORDS)
     write_dmp(paths.nodes_dmp, _NODES)
     write_dmp(paths.merged_dmp, _MERGED)
+    manifests.mkdir(parents=True, exist_ok=True)
+    MultiFileSnapshotManifest(
+        snapshot_id="ncbi-taxonomy-2026-07-09",
+        provider="NCBI Taxonomy",
+        retrieved_on=date(2026, 7, 9),
+        files=(SnapshotFile(name="nodes.dmp", sha256="0" * 64),),
+    ).write(paths.taxonomy_manifest)
     _write_tsv(
         paths.sra_snapshot,
         [

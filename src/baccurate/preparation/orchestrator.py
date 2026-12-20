@@ -24,6 +24,7 @@ from baccurate.paths import (
     DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
     DEFAULT_SRA_MANIFEST_PATH,
     DEFAULT_SRA_SNAPSHOT_PATH,
+    DEFAULT_TAXONOMY_MANIFEST_PATH,
     ID_LISTS_DIR,
     SEQUENCE_ACCESSIONS_DIR,
 )
@@ -43,6 +44,7 @@ class PreparationPaths:
     biosample_subset: Path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
     biosample_manifest: Path = DEFAULT_BIOSAMPLE_MANIFEST_PATH
     biosample_dump_manifest: Path = DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH
+    taxonomy_manifest: Path = DEFAULT_TAXONOMY_MANIFEST_PATH
     nodes_dmp: Path = DEFAULT_NODES_DMP
     merged_dmp: Path = DEFAULT_MERGED_DMP
     id_lists_dir: Path = ID_LISTS_DIR
@@ -72,6 +74,8 @@ class PreparationPaths:
     def index_manifests(self) -> dict[str, Path]:
         return {
             "biosample": self.biosample_manifest,
+            "biosample_dump": self.biosample_dump_manifest,
+            "taxonomy": self.taxonomy_manifest,
             **self.bulk_report_manifests(),
             "atb": self.atb_manifest,
         }
