@@ -1,12 +1,19 @@
 """Run-report contracts for performed and reused extraction."""
 
 import json
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
+import pytest
 import yaml
 
-from baccurate.extraction import ExtractionReport, SelectionCounters
+from baccurate.extraction import (
+    ExtractionReport,
+    SelectionCounters,
+    TaxonMatch,
+    TaxonSource,
+)
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.report import (
     SEQUENCE_ACCESSION_MANIFEST_PATHS,
@@ -73,6 +80,9 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
         biosample_manifest_path=snapshots.biosample_manifest_path,
         bioproject_manifest_path=snapshots.bioproject_manifest_path,
     )
+    pending = json.loads(outputs.run_report.read_text(encoding="utf-8"))
+    assert "dropped_unlisted_count" not in pending["extraction"]
+    assert "taxon_source_counts" not in pending["extraction"]
     run_report.record_performed_extraction(
         ExtractionReport(
             prepared_input_paths=(
@@ -90,17 +100,22 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
             bioproject_snapshot_id="bioproject-test",
             metadata_reference_date=date(2026, 7, 19),
             extracted_metadata_provenance_path=tmp_path / "extracted.provenance.yaml",
-            inclusion_route_counts={
-                "biosample_taxonomy": 10,
-                "allthebacteria": 2,
-            },
+            dropped_unlisted_count=3,
+            taxon_assignment_counts=Counter(
+                {
+                    (TaxonSource.NCBI_ANI, TaxonMatch.AGREE): 5,
+                    (TaxonSource.ATB, TaxonMatch.AGREE): 2,
+                    (TaxonSource.ATB, TaxonMatch.UNLISTED_TAXON): 1,
+                    (TaxonSource.SUBMITTED, TaxonMatch.NOT_CHECKED): 4,
+                }
+            ),
         ),
         elapsed_seconds=1.0,
     )
 
     document = json.loads(outputs.run_report.read_text(encoding="utf-8"))
     extraction = document["extraction"]
-    assert document["schema_version"] == 9
+    assert document["schema_version"] == 10
     assert extraction["mode"] == "performed"
     assert extraction["prepared_input_paths"] == [
         str(snapshots.biosample_snapshot_path),
@@ -109,9 +124,18 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
     assert extraction["extracted_metadata_provenance_path"] == str(
         tmp_path / "extracted.provenance.yaml"
     )
-    assert extraction["inclusion_route_counts"] == {
-        "biosample_taxonomy": 10,
-        "allthebacteria": 2,
+    assert extraction["dropped_unlisted_count"] == 3
+    assert extraction["taxon_source_counts"] == {"ncbi_ani": 5, "atb": 3, "submitted": 4}
+    no_matches = dict.fromkeys(TaxonMatch, 0)
+    assert extraction["taxon_match_counts"] == no_matches | {
+        "agree": 7,
+        "unlisted_taxon": 1,
+        "not_checked": 4,
+    }
+    assert extraction["taxon_source_match_counts"] == {
+        "ncbi_ani": no_matches | {"agree": 5},
+        "atb": no_matches | {"agree": 2, "unlisted_taxon": 1},
+        "submitted": no_matches | {"not_checked": 4},
     }
     assert document["provenance"] == _expected_sequence_accession_provenance() | {
         "biosample": {
@@ -125,6 +149,7 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
 def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
     tmp_path: Path,
     extracted_metadata_files,
+    fixture_taxon_registry,
 ) -> None:
     files = extracted_metadata_files
     outputs, run_report = _run_report_for_extraction(
@@ -135,6 +160,7 @@ def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
 
     run_report.record_reused_extraction(
         extracted_metadata_path=files.extracted_metadata_path,
+        taxon_registry=fixture_taxon_registry,
         biosample_manifest_path=files.biosample_manifest_path,
         bioproject_manifest_path=files.bioproject_manifest_path,
     )
@@ -144,7 +170,9 @@ def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
     assert extraction["mode"] == "reused"
     assert extraction["acquired_snapshot_files"] == ["biosample.xml.gz", "bioproject.xml.gz"]
     assert extraction["extracted_metadata_provenance_path"] == str(files.provenance_path)
-    assert "inclusion_route_counts" not in extraction
+    assert "dropped_unlisted_count" not in extraction
+    assert extraction["extracted_record_count"] == 1
+    assert extraction["taxon_source_match_counts"]["atb"]["agree"] == 1
     assert document["provenance"] == _expected_sequence_accession_provenance() | {
         "biosample": {
             "snapshot_id": "fixture-biosample-2026-01-01",
@@ -152,3 +180,36 @@ def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
         },
         "bioproject": {"snapshot_id": "fixture-bioproject-2026-01-01"},
     }
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement", "error_pattern"),
+    [
+        ("\ttaxon_source\t", "\trenamed\t", "missing required columns: taxon_source"),
+        ("\tatb\tagree\t", "\tunknown\tagree\t", "FIXTURE_HUMAN.*taxon_source"),
+    ],
+)
+def test_reused_extraction_report_rejects_invalid_taxon_columns(
+    tmp_path: Path,
+    extracted_metadata_files,
+    fixture_taxon_registry,
+    original: str,
+    replacement: str,
+    error_pattern: str,
+) -> None:
+    files = extracted_metadata_files
+    content = files.extracted_metadata_path.read_text(encoding="utf-8")
+    files.replace_contents(content.replace(original, replacement))
+    _, run_report = _run_report_for_extraction(
+        tmp_path,
+        run_name="invalid-taxon",
+        extracted_metadata=files.extracted_metadata_path,
+    )
+
+    with pytest.raises(ValueError, match=error_pattern):
+        run_report.record_reused_extraction(
+            extracted_metadata_path=files.extracted_metadata_path,
+            taxon_registry=fixture_taxon_registry,
+            biosample_manifest_path=files.biosample_manifest_path,
+            bioproject_manifest_path=files.bioproject_manifest_path,
+        )

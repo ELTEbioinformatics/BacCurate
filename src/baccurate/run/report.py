@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import subprocess
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime
@@ -15,7 +16,14 @@ from time import monotonic
 from typing import Literal
 
 from baccurate.adapters.llm.diagnostics import LLMObservability
-from baccurate.extraction import ExtractionReport
+from baccurate.extraction import (
+    TAXON_COLUMNS,
+    ExtractionReport,
+    TaxonMatch,
+    TaxonSource,
+    require_columns,
+    validate_taxon_values,
+)
 from baccurate.paths import (
     DEFAULT_BIOPROJECT_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
@@ -36,6 +44,7 @@ from baccurate.standardization.isolation_source_config import (
     IsolationSourceProvenance,
 )
 from baccurate.targets import TARGET_SPECS, StandardizationTarget
+from baccurate.taxon_registry.registry import TaxonRegistry
 
 # Snapshot manifests of the three bulk reports (SRA, GenBank, RefSeq).
 SEQUENCE_ACCESSION_MANIFEST_PATHS: Mapping[str, Path] = {
@@ -107,7 +116,7 @@ class RunReport:
         }
         timestamp = _local_timestamp()
         self._document: dict[str, object] = {
-            "schema_version": 9,
+            "schema_version": 10,
             "status": RunStatus.RUNNING.value,
             "phase": RunPhase.STARTING.value,
             "started_at": timestamp,
@@ -192,7 +201,8 @@ class RunReport:
             extracted_metadata_path=report.extracted_metadata_path,
             elapsed_seconds=elapsed_seconds,
             extracted_record_count=report.extracted_record_count,
-            inclusion_route_counts=report.inclusion_route_counts,
+            dropped_unlisted_count=report.dropped_unlisted_count,
+            taxon_assignment_counts=report.taxon_assignment_counts,
             selection_counts={
                 "inspected_pairs": report.counters.inspected,
                 "identified_pairs": report.counters.identified,
@@ -236,20 +246,30 @@ class RunReport:
         self,
         *,
         extracted_metadata_path: Path,
+        taxon_registry: TaxonRegistry,
         biosample_manifest_path: Path,
         bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
     ) -> None:
         """Record what can be verified about a reused extracted TSV."""
-        with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
-            reader = csv.reader(stream, delimiter="\t")
-            next(reader, None)
-            extracted_record_count = sum(1 for row in reader if row)
-
         snapshot_pair = validate_extracted_metadata(
             extracted_metadata_path,
             biosample_manifest_path,
             bioproject_manifest_path,
         )
+        taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
+        with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            require_columns(
+                "Extracted metadata",
+                reader.fieldnames,
+                ("accession", "taxon_key", *TAXON_COLUMNS),
+            )
+            for row_number, record in enumerate(reader, start=1):
+                record_id = (record.get("accession") or "").strip() or f"row {row_number}"
+                source_and_match = validate_taxon_values(
+                    record, taxon_registry, record_id=record_id
+                )
+                taxon_assignment_counts[source_and_match] += 1
         biosample_manifest = snapshot_pair.biosample
         bioproject_manifest = snapshot_pair.bioproject
         manifests = (biosample_manifest, bioproject_manifest)
@@ -259,7 +279,8 @@ class RunReport:
             mode="reused",
             acquired_snapshot_files=acquired_snapshot_files,
             extracted_metadata_path=extracted_metadata_path,
-            extracted_record_count=extracted_record_count,
+            extracted_record_count=taxon_assignment_counts.total(),
+            taxon_assignment_counts=taxon_assignment_counts,
             extracted_metadata_provenance_path=provenance_path_for(extracted_metadata_path),
         )
         self._document["updated_at"] = _local_timestamp()
@@ -420,7 +441,8 @@ def _extraction_document(
     acquired_snapshot_files: tuple[str, ...] | None = None,
     elapsed_seconds: float = 0.0,
     extracted_record_count: int | None = None,
-    inclusion_route_counts: Mapping[str, int] | None = None,
+    dropped_unlisted_count: int | None = None,
+    taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] | None = None,
     selection_counts: dict[str, int] | None = None,
     automatic_rejection_counts: dict[str, dict[str, int]] | None = None,
     unreviewed_count: int | None = None,
@@ -455,8 +477,23 @@ def _extraction_document(
             "extracted_metadata_provenance_path": str(extracted_metadata_provenance_path),
         }
     )
-    if inclusion_route_counts is not None:
-        document["inclusion_route_counts"] = dict(inclusion_route_counts)
+    if dropped_unlisted_count is not None:
+        document["dropped_unlisted_count"] = dropped_unlisted_count
+    if taxon_assignment_counts is not None:
+        by_source = {
+            source.value: {
+                match.value: taxon_assignment_counts[source, match] for match in TaxonMatch
+            }
+            for source in TaxonSource
+        }
+        document["taxon_source_counts"] = {
+            source: sum(counts.values()) for source, counts in by_source.items()
+        }
+        document["taxon_match_counts"] = {
+            match.value: sum(counts[match.value] for counts in by_source.values())
+            for match in TaxonMatch
+        }
+        document["taxon_source_match_counts"] = by_source
     return document
 
 

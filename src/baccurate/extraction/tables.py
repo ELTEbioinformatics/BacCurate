@@ -2,9 +2,14 @@
 
 from collections.abc import Iterable
 
-from baccurate.extraction.io import SEQUENCE_ACCESSION_COLUMNS, TaxonAssignment
+from baccurate.extraction.io import (
+    SEQUENCE_ACCESSION_COLUMNS,
+    TAXON_COLUMNS,
+    TaxonAssignment,
+)
 from baccurate.extraction.metadata_types import EXTRACTION_TARGET_ORDER
 from baccurate.extraction.selection import SelectionDecision
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.targets import (
     LOCATION_NAME_MATCH,
     LOCATION_VALUE_MATCH,
@@ -15,10 +20,8 @@ COLUMNS = [
     "bioproject_accession",
     *SEQUENCE_ACCESSION_COLUMNS,
     "taxon_key",
-    "ncbi_organism",
+    *TAXON_COLUMNS,
     "strain",
-    "in_atb",
-    "atb_species",
     "biosample_last_update",
     "date_category",
     "loc_matched_by",
@@ -33,6 +36,7 @@ def extracted_metadata_row(
     accession: str,
     assignment: TaxonAssignment,
     ncbi_organism: str,
+    taxon_match: TaxonMatch,
     bioproject_links: str,
     bioproject_accession: str,
     decisions: Iterable[SelectionDecision],
@@ -72,10 +76,14 @@ def extracted_metadata_row(
         bioproject_accession,
         *assignment.sequence_accessions,
         assignment.taxon_key,
+        assignment.taxon,
         ncbi_organism,
-        strain,
+        assignment.ani_species,
         "true" if assignment.in_atb else "false",
         assignment.atb_species,
+        assignment.taxon_source,
+        taxon_match,
+        strain,
         biosample_last_update,
         "||".join(date_categories),
         "||".join(location_match_flags),

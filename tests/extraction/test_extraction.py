@@ -15,11 +15,16 @@ from baccurate.extraction import (
     SEQUENCE_ACCESSION_COLUMNS,
     ExtractionReport,
     SelectionConfig,
+    TaxonMatch,
+    TaxonSource,
 )
+from baccurate.extraction.io import GENOME_RESULT_COLUMNS
 from baccurate.provenance.extracted_metadata import (
     provenance_path_for,
     validate_extracted_metadata,
 )
+from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
+from tests.conftest import create_taxonomy_dumps
 
 ROOT = Path(__file__).parents[2]
 
@@ -44,6 +49,8 @@ def _configure_internal_paths(
     monkeypatch: pytest.MonkeyPatch,
     snapshots: _PairedSnapshotPaths,
 ) -> None:
+    taxonomy_dir = snapshots.biosample_snapshot_path.parent / "taxonomy"
+    taxonomy = create_taxonomy_dumps(taxonomy_dir)
     monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_SNAPSHOT_PATH", snapshots.biosample_snapshot_path)
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
@@ -52,6 +59,9 @@ def _configure_internal_paths(
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
     )
+    monkeypatch.setattr(paths, "DEFAULT_NODES_DMP", taxonomy.nodes_dmp)
+    monkeypatch.setattr(paths, "DEFAULT_NAMES_DMP", taxonomy.names_dmp)
+    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", taxonomy.merged_dmp)
 
 
 def _write_index(
@@ -64,7 +74,7 @@ def _write_index(
         *columns,
         "sra_bioproject_accessions",
         "genbank_bioproject_accessions",
-        *(column for column in ("in_atb", "atb_species") if column not in columns),
+        *(column for column in GENOME_RESULT_COLUMNS if column not in columns),
     )
     lines = ["\t".join(header)]
     for row in rows:
@@ -164,68 +174,66 @@ def test_extraction_report_carries_both_validated_source_identities(
     )
 
 
-def test_extraction_reports_inclusion_routes_for_records_present_in_snapshot(
+def test_extraction_assigns_the_taxon_of_the_first_available_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     paired_snapshots,
 ) -> None:
-    snapshots = paired_snapshots
-    snapshots.replace_contents(
-        biosample_xml=b"""\
-<BioSampleSet>
-  <BioSample accession="taxonomy">
-    <Description><Organism taxonomy_name="Escherichia coli" /></Description>
-    <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
-  </BioSample>
-  <BioSample accession="atb">
-    <Description><Organism taxonomy_name="Escherichia coli O157" /></Description>
-    <Attributes><Attribute attribute_name="isolation_source">water</Attribute></Attributes>
-  </BioSample>
-  <BioSample accession="reassigned">
-    <Description><Organism taxonomy_name="Enterococcus faecium" /></Description>
-    <Attributes><Attribute attribute_name="isolation_source">blood</Attribute></Attributes>
-  </BioSample>
-  <BioSample accession="agreeing"><Attributes>
-    <Attribute attribute_name="isolation_source">stool</Attribute>
-  </Attributes></BioSample>
-</BioSampleSet>
-""",
+    registry = TaxonRegistry(
+        schema_version=1,
+        included_taxa={
+            "ecoli": Taxon("ecoli", "Escherichia coli", 562, "species", also_taxids=(623,)),
+            "klebsiella": Taxon("klebsiella", "Klebsiella", 570, "genus"),
+        },
+        containers={},
+    )
+    ecoli, salmonella = "Escherichia coli", "Salmonella enterica"
+    results = {
+        "ani-over-atb": ("klebsiella", "Klebsiella pneumoniae", "573", "true", ecoli),
+        "ani-also-taxid": ("ecoli", "Shigella flexneri", "623", "false", "NA"),
+        "ani-unlisted": ("ecoli", salmonella, "28901", "true", ecoli),
+        "atb": ("NA", "NA", "NA", "true", ecoli),
+        "atb-unlisted": ("ecoli", "NA", "NA", "true", "Salmonella_B enterica"),
+        "submitted": ("ecoli", "NA", "NA", "false", "NA"),
+        "dropped": ("NA", salmonella, "28901", "true", ecoli),
+    }
+    assigned = {
+        "ani-over-atb": ("Klebsiella", "ncbi_ani", "agree"),
+        "ani-also-taxid": (ecoli, "ncbi_ani", "agree"),
+        "ani-unlisted": (salmonella, "ncbi_ani", "unlisted_taxon"),
+        "atb": (ecoli, "atb", "refinement"),
+        "atb-unlisted": (salmonella, "atb", "unlisted_taxon"),
+        "submitted": (ecoli, "submitted", "not_checked"),
+    }
+    paired_snapshots.replace_contents(
+        biosample_xml=_biosample_xml([(accession, "") for accession in results]),
         bioproject_xml=b"<PackageSet />",
     )
-    _configure_internal_paths(monkeypatch, snapshots)
+    _configure_internal_paths(monkeypatch, paired_snapshots)
     index = _write_index(
         tmp_path,
         [
-            ("taxonomy", "ecoli", "Escherichia coli", "false", "NA"),
-            ("atb", "NA", "NA", "true", "Escherichia coli"),
-            ("reassigned", "efaecium", "Enterococcus faecium", "true", "Escherichia coli"),
-            ("agreeing", "ecoli", "Escherichia coli", "true", "Escherichia coli"),
-            ("absent-from-snapshot", "NA", "NA", "true", "Escherichia coli"),
+            *((accession, *result) for accession, result in results.items()),
+            ("absent-from-xml", *results["dropped"]),
         ],
-        columns=("accession", "taxon_biosample", "organism_value", "in_atb", "atb_species"),
+        columns=("accession", "taxon_biosample", *GENOME_RESULT_COLUMNS),
     )
     extracted = tmp_path / "extracted.tsv"
 
-    report = run_extraction(
-        output_path=extracted,
-        index_path=index,
-    )
+    report = run_extraction(output_path=extracted, index_path=index, taxon_registry=registry)
 
-    # The agreeing record reassigns nothing, so it counts against the NCBI taxonomy route.
-    assert report.extracted_record_count == 4
-    assert report.inclusion_route_counts == {
-        "biosample_taxonomy": 2,
-        "allthebacteria": 2,
+    columns = ("ani_species", "atb_species", "taxon", "taxon_source", "taxon_match")
+    assert {
+        accession: tuple(row[column] for column in columns)
+        for accession, row in _read_rows(extracted).items()
+    } == {
+        accession: (results[accession][1], results[accession][4], *taxon)
+        for accession, taxon in assigned.items()
     }
-    published = _read_rows(extracted)
-    assert published["reassigned"]["taxon_key"] == "ecoli"
-    assert published["reassigned"]["ncbi_organism"] == "Enterococcus faecium"
-    assert published["reassigned"]["in_atb"] == "true"
-    assert published["reassigned"]["atb_species"] == "Escherichia coli"
-    assert published["taxonomy"]["in_atb"] == "false"
-    assert published["taxonomy"]["atb_species"] == "NA"
-    assert published["atb"]["ncbi_organism"] == "Escherichia coli O157"
-    assert published["agreeing"]["ncbi_organism"] == "NA"
+    assert report.dropped_unlisted_count == 1
+    assert report.taxon_assignment_counts == Counter(
+        (TaxonSource(source), TaxonMatch(match)) for _, source, match in assigned.values()
+    )
 
 
 def test_extraction_report_preserves_production_selection_review_counters(
@@ -264,7 +272,7 @@ def test_extraction_report_preserves_production_selection_review_counters(
         bioproject_xml=b"<PackageSet />",
     )
     _configure_internal_paths(monkeypatch, snapshots)
-    index = _write_index(tmp_path)
+    index = _write_index(tmp_path, [(f"SAMN{i}", "ecoli") for i in range(1, 8)])
 
     report = run_extraction(
         output_path=tmp_path / "extracted.tsv",
@@ -289,6 +297,56 @@ def test_extraction_report_preserves_production_selection_review_counters(
         "unreviewed_attribute": report.unreviewed_count,
         "uncertain_rejection": report.uncertain_count,
     }
+
+
+def test_extraction_scopes_counters_and_worklists_to_assigned_records(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paired_snapshots,
+) -> None:
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=b"""\
+<BioSampleSet>
+  <BioSample accession="kept"><Attributes>
+    <Attribute attribute_name="isolation_source">soil</Attribute>
+  </Attributes></BioSample>
+  <BioSample accession="dropped"><Attributes>
+    <Attribute attribute_name="host">unknown</Attribute>
+    <Attribute attribute_name="host_environment">human</Attribute>
+    <Attribute attribute_name="host">unkmowm</Attribute>
+  </Attributes></BioSample>
+  <BioSample accession="unrequested"><Attributes>
+    <Attribute attribute_name="collection_date">missing</Attribute>
+    <Attribute attribute_name="weird_attr">value</Attribute>
+    <Attribute attribute_name="host">unkmowm</Attribute>
+  </Attributes></BioSample>
+</BioSampleSet>
+""",
+        bioproject_xml=b"<PackageSet />",
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = _write_index(
+        tmp_path,
+        [
+            ("kept", "ecoli", "false", "NA"),
+            ("dropped", "NA", "true", "Salmonella enterica"),
+            ("unrequested", "kpneumoniae", "false", "NA"),
+        ],
+        columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
+    )
+
+    report = run_extraction(
+        output_path=tmp_path / "extracted.tsv",
+        index_path=index,
+        names=["ecoli"],
+    )
+
+    assert report.extracted_record_count == 1
+    assert report.counters.inspected == 1
+    assert report.automatic_rejection_counts == {}
+    with (tmp_path / "unreviewed_attributes.tsv").open(encoding="utf-8") as stream:
+        assert list(csv.DictReader(stream, delimiter="\t")) == []
 
 
 @pytest.mark.parametrize(
@@ -788,3 +846,237 @@ def test_record_level_dates_are_not_counted_as_submitted_pairs() -> None:
     assert counters.inspected == 1
     assert counters.selected == 1
     assert counters.identified == 1
+
+
+def test_extraction_compares_unregistered_organisms_through_ncbi_taxonomy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paired_snapshots,
+) -> None:
+    snapshots = paired_snapshots
+    cases = (
+        ("atb-bacterium", "1869227", "bacterium", "Escherichia coli", "refinement"),
+        ("atb-genus-only", "561", "Escherichia", "Escherichia coli", "refinement"),
+        ("atb-genus-sp", "576", "Klebsiella sp.", "Klebsiella pneumoniae", "refinement"),
+        (
+            "atb-environmental",
+            "77133",
+            "uncultured bacterium",
+            "Escherichia coli",
+            "refinement",
+        ),
+        ("atb-family", "543", "Enterobacteriaceae", "Escherichia coli", "refinement"),
+        (
+            "atb-group",
+            "2890311",
+            "Klebsiella/Raoultella group",
+            "Klebsiella pneumoniae",
+            "refinement",
+        ),
+        ("atb-mixed", "1427524", "mixed sample", "Escherichia coli", "refinement"),
+        ("atb-missing-taxid", None, "Unknown", "Escherichia coli", "refinement"),
+        ("atb-unknown-taxid", "9999999", "Unknown", "Escherichia coli", "refinement"),
+        (
+            "atb-merged-refinement",
+            "990001",
+            "Klebsiella sp.",
+            "Klebsiella pneumoniae",
+            "refinement",
+        ),
+        (
+            "atb-same-genus",
+            "208962",
+            "Escherichia albertii",
+            "Escherichia coli",
+            "same_genus_override",
+        ),
+        (
+            "atb-same-genus-also-taxid",
+            "623",
+            "Shigella flexneri",
+            "Escherichia coli",
+            "same_genus_override",
+        ),
+        (
+            "atb-same-genus-below-species",
+            "208964",
+            "Escherichia albertii strain X",
+            "Escherichia coli",
+            "same_genus_override",
+        ),
+        (
+            "atb-merged-same-genus",
+            "990002",
+            "Escherichia albertii",
+            "Escherichia coli",
+            "same_genus_override",
+        ),
+        (
+            "atb-cross-genus",
+            "28901",
+            "Salmonella enterica",
+            "Escherichia coli",
+            "cross_genus_override",
+        ),
+        (
+            "atb-wrong-genus-sp",
+            "576",
+            "Klebsiella sp.",
+            "Escherichia coli",
+            "cross_genus_override",
+        ),
+        (
+            "atb-wrong-domain-env",
+            "100272",
+            "uncultured eukaryote",
+            "Escherichia coli",
+            "cross_genus_override",
+        ),
+        (
+            "atb-merged-cross-genus",
+            "990003",
+            "Salmonella enterica",
+            "Escherichia coli",
+            "cross_genus_override",
+        ),
+    )
+    sample_xml = "".join(
+        f'<BioSample accession="{accession}"><Description>'
+        + (
+            f'<Organism taxonomy_id="{taxid}" taxonomy_name="{name}" />'
+            if taxid is not None
+            else f'<Organism taxonomy_name="{name}" />'
+        )
+        + '</Description><Attributes><Attribute attribute_name="isolation_source">soil</Attribute>'
+        "</Attributes></BioSample>"
+        for accession, taxid, name, _, _ in cases
+    )
+    snapshots.replace_contents(
+        biosample_xml=f"<BioSampleSet>{sample_xml}</BioSampleSet>".encode(),
+        bioproject_xml=b"<PackageSet />",
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = _write_index(
+        tmp_path,
+        [(accession, "NA", "true", atb_species) for accession, _, _, atb_species, _ in cases],
+        columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
+    )
+    extracted = tmp_path / "extracted.tsv"
+
+    run_extraction(output_path=extracted, index_path=index)
+
+    rows = _read_rows(extracted)
+    for accession, _, _, _, expected_match in cases:
+        assert rows[accession]["taxon_match"] == expected_match, accession
+
+
+def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paired_snapshots,
+    write_taxonomy_dumps,
+) -> None:
+    registry = TaxonRegistry(
+        schema_version=1,
+        included_taxa={
+            "alpha": Taxon("alpha", "Alpha one", 101, "species", also_taxids=(200,)),
+            "beta": Taxon("beta", "Beta two", 201, "species"),
+            "gamma_a": Taxon("gamma_a", "Gamma one", 301, "species"),
+            "gamma_b": Taxon("gamma_b", "Gamma two", 401, "species"),
+        },
+        containers={},
+    )
+    taxonomy = write_taxonomy_dumps(
+        tmp_path / "custom_taxonomy",
+        nodes=(
+            (1, 1, "no rank", "root"),
+            (2, 1, "domain", "Bacteria"),
+            (100, 2, "genus", "Alpha"),
+            (101, 100, "species", "Alpha one"),
+            (200, 2, "genus", "Beta"),
+            (201, 200, "species", "Beta two"),
+            (300, 2, "genus", "GammaA"),
+            (301, 300, "species", "Gamma one"),
+            (400, 2, "genus", "GammaB"),
+            (401, 400, "species", "Gamma two"),
+        ),
+        merged=(),
+    )
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=_biosample_xml([("shared-genus-via-tree", ""), ("split-genus-via-tree", "")]),
+        bioproject_xml=b"<PackageSet />",
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    index = _write_index(
+        tmp_path,
+        [
+            ("shared-genus-via-tree", "beta", "true", "Alpha one"),
+            ("split-genus-via-tree", "gamma_a", "true", "Gamma two"),
+        ],
+        columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
+    )
+    extracted = tmp_path / "extracted.tsv"
+
+    run_extraction(
+        output_path=extracted,
+        index_path=index,
+        taxon_registry=registry,
+        nodes_dmp=taxonomy.nodes_dmp,
+        names_dmp=taxonomy.names_dmp,
+    )
+
+    rows = _read_rows(extracted)
+    assert rows["shared-genus-via-tree"]["taxon_match"] == "same_genus_override"
+    assert rows["split-genus-via-tree"]["taxon_match"] == "cross_genus_override"
+
+
+def test_extraction_resolves_merged_dmp_fallback_and_warns_when_absent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    paired_snapshots,
+    write_taxonomy_dumps,
+) -> None:
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=b"""\
+<BioSampleSet>
+  <BioSample accession="retired">
+    <Description><Organism taxonomy_id="990002" taxonomy_name="Escherichia albertii" /></Description>
+    <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
+  </BioSample>
+</BioSampleSet>
+""",
+        bioproject_xml=b"<PackageSet />",
+    )
+    _configure_internal_paths(monkeypatch, snapshots)
+    taxonomy_without_merged = write_taxonomy_dumps(tmp_path / "no_merged_tax", merged=None)
+    index = _write_index(
+        tmp_path,
+        [("retired", "NA", "true", "Escherichia coli")],
+        columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
+    )
+
+    fallback_output = tmp_path / "fallback.tsv"
+    run_extraction(
+        output_path=fallback_output,
+        index_path=index,
+        nodes_dmp=taxonomy_without_merged.nodes_dmp,
+        names_dmp=taxonomy_without_merged.names_dmp,
+    )
+    assert _read_rows(fallback_output)["retired"]["taxon_match"] == "same_genus_override"
+
+    missing_merged = tmp_path / "missing_merged.dmp"
+    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", missing_merged)
+    no_merged_output = tmp_path / "no_merged.tsv"
+    with caplog.at_level("WARNING", logger="baccurate.extraction.taxonomy"):
+        run_extraction(
+            output_path=no_merged_output,
+            index_path=index,
+            nodes_dmp=taxonomy_without_merged.nodes_dmp,
+            names_dmp=taxonomy_without_merged.names_dmp,
+        )
+
+    assert _read_rows(no_merged_output)["retired"]["taxon_match"] == "refinement"
+    assert any("merged.dmp not found" in record.getMessage() for record in caplog.records)

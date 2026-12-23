@@ -1,21 +1,14 @@
 """Resolve a BacCurate command-line invocation without modifying the filesystem."""
 
 import argparse
-import csv
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from baccurate.adapters.compressed_io import open_text
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
-from baccurate.extraction import (
-    ATB_COLUMNS,
-    SelectionConfig,
-    require_index_columns,
-    resolve_taxon_assignment,
-)
+from baccurate.extraction import SelectionConfig
 from baccurate.paths import (
     CONFIG_DIR,
     DEFAULT_BIOPROJECT_MANIFEST_PATH,
@@ -37,7 +30,6 @@ from baccurate.targets import (
     run_config_slots,
 )
 from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
-from baccurate.taxon_registry.species_label_matching import build_taxon_key_maps
 
 STANDARDIZATION_TARGETS: tuple[StandardizationTarget, ...] = (
     StandardizationTarget.HOST,
@@ -72,23 +64,6 @@ class RunInvocation:
     model_identifiers: dict[str, str | None]
     biosample_manifest_path: Path
     bioproject_manifest_path: Path
-
-
-def _discover_taxa(
-    index_path: Path,
-    taxon_registry: TaxonRegistry,
-) -> list[str]:
-    keys = set(taxon_registry.taxon_keys)
-    genus_map, species_map = build_taxon_key_maps(taxon_registry)
-    found = set()
-    with open_text(index_path, newline="") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        require_index_columns(index_path, reader.fieldnames, ATB_COLUMNS)
-        for row in reader:
-            assignment = resolve_taxon_assignment(row, keys, genus_map, species_map)
-            if assignment is not None:
-                found.add(assignment.taxon_key)
-    return [taxon_key for taxon_key in taxon_registry.taxon_keys if taxon_key in found]
 
 
 def _model_identifiers(
@@ -177,13 +152,13 @@ def resolve_invocation(
         "--names-dmp",
         type=Path,
         default=DEFAULT_NAMES_DMP,
-        help="NCBI names.dmp path for host lineage data generation.",
+        help="NCBI names.dmp path for extraction and host lineage lookup.",
     )
     parser.add_argument(
         "--nodes-dmp",
         type=Path,
         default=DEFAULT_NODES_DMP,
-        help="NCBI nodes.dmp path for host lineage data generation.",
+        help="NCBI nodes.dmp path for extraction and host lineage lookup.",
     )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging.")
     parser.add_argument(
@@ -236,9 +211,7 @@ def resolve_invocation(
     biosample_input_path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
     index_path = DEFAULT_INDEX_TSV
 
-    names = (
-        list(registry.expand(args.names)) if args.names else _discover_taxa(index_path, registry)
-    )
+    names = list(registry.expand(args.names) if args.names else registry.taxon_keys)
 
     # Default location -> extract all taxa; explicit path -> extract only the named ones.
     extraction_names = None if args.extracted_metadata is None else names

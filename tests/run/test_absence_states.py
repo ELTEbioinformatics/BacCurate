@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 from baccurate.adapters.llm.client import LLMSettings
 from baccurate.extraction import (
     SEQUENCE_ACCESSION_COLUMNS,
+    TAXON_COLUMNS,
     SelectionConfig,
     SelectionDecision,
     SelectionEvent,
@@ -46,6 +47,7 @@ from baccurate.targets import (
     StandardizationTarget,
 )
 from baccurate.taxon_registry.registry import load_taxon_registry
+from tests.conftest import SUBMITTED_ECOLI
 
 ROOT = Path(__file__).parents[2]
 SELECTION_CONFIG_PATH = ROOT / "config" / "selection.yaml"
@@ -179,8 +181,8 @@ def build_dataset(
 
 def _dated_record(accession: str, **metadata: str) -> dict[str, str]:
     return {
+        **SUBMITTED_ECOLI,
         "accession": accession,
-        "taxon_key": "ecoli",
         "bioproject_accession": "",
         "date_attr_orig": "collection_date",
         "date_val_orig": "2020-01-02",
@@ -197,16 +199,20 @@ def _name_match_flags(loc_attr_orig: str) -> str:
     return "||".join(LOCATION_NAME_MATCH for _ in loc_attr_orig.split("||"))
 
 
-def test_ncbi_organism_and_atb_columns_pass_through_from_extracted_metadata(
+def test_taxon_columns_pass_through_from_extracted_metadata(
     build_dataset,
 ) -> None:
     passed_through = {
-        "ncbi_organism": "Klebsiella pneumoniae",
+        "taxon": "Salmonella enterica",
+        "ncbi_organism": "Escherichia coli",
+        "ani_species": "Salmonella enterica",
         "in_atb": "true",
         "atb_species": "Escherichia coli",
+        "taxon_source": "ncbi_ani",
+        "taxon_match": "unlisted_taxon",
     }
     built = build_dataset(
-        [_dated_record("REASSIGNED", **passed_through)],
+        [_dated_record("UNLISTED", **passed_through)],
         (StandardizationTarget.DATE,),
     )
 
@@ -619,10 +625,7 @@ def test_unrequested_targets_omit_columns_instead_of_serializing_empty(
         "accession",
         "bioproject",
         *SEQUENCE_ACCESSION_COLUMNS,
-        "taxon",
-        "ncbi_organism",
-        "in_atb",
-        "atb_species",
+        *TAXON_COLUMNS,
         *DATE_COLUMNS,
     )
     unrequested_columns = LOCATION_COLUMNS + ISOLATION_SOURCE_COLUMNS + HOST_COLUMNS

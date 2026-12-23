@@ -22,6 +22,7 @@ from baccurate.targets import (
     LOCATION_NAME_MATCH,
     StandardizationTarget,
 )
+from tests.conftest import SUBMITTED_ECOLI
 
 UNREVIEWED_ALPHA = "unreviewed alpha 4471"
 UNREVIEWED_BETA = "unreviewed beta 8890"
@@ -149,8 +150,8 @@ def reviewed_location_config(
 
 def _located_record(accession: str, submitted_value: str, **overrides: str) -> dict[str, str]:
     return {
+        **SUBMITTED_ECOLI,
         "accession": accession,
-        "taxon_key": "ecoli",
         "bioproject_accession": "",
         "biosample_last_update": "2020-02-29T00:00:00",
         "date_attr_orig": "collection_date",
