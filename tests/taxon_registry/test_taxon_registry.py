@@ -15,6 +15,7 @@ from baccurate.taxon_registry.registry import (
 from baccurate.taxon_registry.species_label_matching import (
     NA,
     atb_species_to_taxon_key,
+    atb_species_to_taxon_name,
     build_taxon_key_maps,
 )
 
@@ -195,7 +196,7 @@ def test_species_label_mappings_use_the_supplied_registry() -> None:
         {
             "zeta": Taxon("zeta", "Zeta example", 30, "species"),
             "alpha": Taxon("alpha", "Alpha", 10, "genus"),
-            "klebsiella": Taxon("klebsiella", "Klebsiella", 570, "genus"),
+            "pair": Taxon("pair", "Zeta first/second", 31, "species"),
         },
         {},
     )
@@ -207,8 +208,9 @@ def test_species_label_mappings_use_the_supplied_registry() -> None:
         "Alpha species": "alpha",
         "Alpha_B species": "alpha",
         "Alpha species_A": "alpha",
-        "Klebsiella pneumoniae": "klebsiella",
-        "Klebsiella africana": NA,
+        "Zeta first": "pair",
+        "Zeta second": "pair",
+        "Zeta third": NA,
         "Notatarget species": NA,
         "": NA,
     }
@@ -216,3 +218,13 @@ def test_species_label_mappings_use_the_supplied_registry() -> None:
     assert {
         label: atb_species_to_taxon_key(label, genus_map, species_map) for label in expected
     } == expected
+
+
+def test_atb_taxon_name_drops_only_the_genus_suffix_and_applies_the_ncbi_alias() -> None:
+    expected = {
+        "Zeta_B example": "Zeta example",
+        "Zeta example_A": "Zeta example_A",
+        "Pseudomonas aeruginosa_A": "Pseudomonas paraeruginosa",
+    }
+
+    assert {label: atb_species_to_taxon_name(label) for label in expected} == expected

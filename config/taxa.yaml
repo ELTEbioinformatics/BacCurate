@@ -53,14 +53,11 @@ kpsc:
     scientific_name: Klebsiella variicola
     ncbi_taxid: 244366
     rank: species
-  kquasivariicola:
-    scientific_name: Klebsiella quasivariicola
+  kquasivariicola_africana:
+    scientific_name: Klebsiella quasivariicola/africana
     ncbi_taxid: 2026240
     rank: species
-  kafricana:
-    scientific_name: Klebsiella africana
-    ncbi_taxid: 2489010
-    rank: species
+    also_taxids: [2489010] # K. africana, not separated in AllTheBacteria
 
 enterococcus:
   efaecium:
