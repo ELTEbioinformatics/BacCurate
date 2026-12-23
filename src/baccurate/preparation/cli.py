@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from baccurate.preparation import (
+    ani,
     atb,
     bioproject,
     biosample,
@@ -130,14 +131,51 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     atb_parser.add_argument("--snapshot-id", default=atb.DEFAULT_SNAPSHOT_ID)
     atb_parser.add_argument("--url", default=atb.DEFAULT_URL)
+    ani_parser = steps.add_parser(
+        "ani",
+        help="build the ANI species table and its snapshot manifest",
+        description=(
+            "Build the accepted ANI species table from NCBI's ANI report and GenBank assembly "
+            "summary, and write the ANI snapshot manifest."
+        ),
+    )
+    ani_parser.add_argument(
+        "--report", type=Path, default=defaults.ani_report, help="ANI_report_prokaryotes.txt"
+    )
+    ani_parser.add_argument(
+        "--thresholds",
+        type=Path,
+        default=defaults.ani_thresholds,
+        help="prokaryote_ANI_species_specific_threshold.txt",
+    )
+    ani_parser.add_argument(
+        "--assembly-summary",
+        type=Path,
+        default=defaults.genbank_snapshot,
+        help="assembly_summary_genbank.txt",
+    )
+    ani_parser.add_argument(
+        "--output",
+        type=Path,
+        default=defaults.ani_species_table,
+        help="output gzipped table (.tsv.gz)",
+    )
+    ani_parser.add_argument(
+        "--manifest-path", type=Path, default=defaults.ani_manifest, help="snapshot manifest"
+    )
+    ani_parser.add_argument(
+        "--retrieved-on",
+        type=date.fromisoformat,
+        help="YYYY-MM-DD; defaults to the latest UTC modification date of the ANI files",
+    )
 
     biosample_parser = steps.add_parser(
         "biosample",
         help="split the BioSample dump into ID lists and a filtered subset",
         description=(
-            "Write one ID list per taxon key from the NCBI BioSample dump and the dump's snapshot "
-            "manifest, plus the subset XML of records in a registered taxon or the ATB scope and "
-            "its snapshot manifest."
+            "Write per-taxon-key ID lists and a filtered subset XML from the BioSample dump, plus "
+            "their snapshot manifests. The subset keeps records with a registered BioSample taxon, "
+            "ANI species, or ATB species call."
         ),
     )
     biosample_parser.add_argument(
@@ -146,6 +184,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         default=defaults.biosample_dump,
         help="BioSample dump (.xml or .xml.gz)",
+    )
+    biosample_parser.add_argument(
+        "--ani", type=Path, default=defaults.ani_species_table, help="ANI species table"
     )
     biosample_parser.add_argument(
         "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
@@ -214,9 +255,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "accessions",
         help="filter the SRA, GenBank, and RefSeq bulk reports to the BioSample accessions",
         description=(
-            "Write the sequence-accession and BioProject intermediates and snapshot manifest of "
-            "each selected bulk report, keeping records whose BioSample is in an ID list or maps "
-            "to a registered taxon in the ATB metadata."
+            "Write sequence-accession and BioProject intermediates and a snapshot manifest for "
+            "each selected bulk report, keeping BioSamples in an ID list or with a registered ANI "
+            "species or ATB species call."
         ),
     )
     accessions_parser.add_argument(
@@ -240,8 +281,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--id-lists-dir", type=Path, default=defaults.id_lists_dir, help="per-taxon-key ID lists"
     )
     accessions_parser.add_argument(
+        "--ani", type=Path, default=defaults.ani_species_table, help="ANI species table"
+    )
+    accessions_parser.add_argument(
         "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
+    accessions_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
+    accessions_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
     accessions_parser.add_argument(
         "--output-dir",
         type=Path,
@@ -252,16 +298,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         "index",
         help="assemble the BioSample index",
         description=(
-            "Join the ID lists, the registered ATB accessions, and the sequence-accession "
-            "intermediates into one row per BioSample accession."
+            "Join ID lists, ANI species, ATB species calls, and sequence-accession intermediates "
+            "into one row per BioSample."
         ),
     )
     index_parser.add_argument(
         "--id-lists-dir", type=Path, default=defaults.id_lists_dir, help="per-taxon-key ID lists"
     )
     index_parser.add_argument(
+        "--ani-path", type=Path, default=defaults.ani_species_table, help="ANI species table"
+    )
+    index_parser.add_argument(
         "--atb-path", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
+    index_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
+    index_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
     index_parser.add_argument(
         "--sequence-accessions-dir",
         type=Path,
@@ -318,7 +369,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.step == "index":
         return biosample_index.prepare(
             id_lists_dir=args.id_lists_dir,
+            ani_path=args.ani_path,
             atb_path=args.atb_path,
+            nodes_dmp=args.nodes_dmp,
+            merged_dmp=args.merged_dmp,
             sequence_accessions_dir=args.sequence_accessions_dir,
             output_path=args.output,
             manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in index_manifests},
@@ -330,7 +384,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},
             manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in args.reports},
             id_lists_dir=args.id_lists_dir,
+            ani_path=args.ani,
             atb_path=args.atb,
+            nodes_dmp=args.nodes_dmp,
+            merged_dmp=args.merged_dmp,
             output_dir=args.output_dir,
         )
     if args.step == "bioproject":
@@ -341,9 +398,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             retrieved_on=args.retrieved_on,
             url=args.url,
         )
+    if args.step == "ani":
+        return ani.prepare(
+            report_path=args.report,
+            thresholds_path=args.thresholds,
+            assembly_summary_path=args.assembly_summary,
+            output_path=args.output,
+            manifest_path=args.manifest_path,
+            retrieved_on=args.retrieved_on,
+        )
     if args.step == "biosample":
         return biosample.prepare(
             dump_path=args.dump,
+            ani_path=args.ani,
             atb_path=args.atb,
             nodes_dmp=args.nodes_dmp,
             merged_dmp=args.merged_dmp,

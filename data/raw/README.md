@@ -12,22 +12,27 @@ This folder contains immutable pipeline inputs.
   streamed directly by the pipeline; its snapshot manifest is written by
   `uv run baccurate-prepare bioproject`.
 
-- `biosample_index.tsv.gz` - Contains one row for each BioSample accession selected by the NCBI
-  taxonomy queries or mapped to a registered taxon in the 2025-05 AllTheBacteria release, written by
-  `uv run baccurate-prepare index`. Its columns are:
+- `biosample_index.tsv.gz` - One row per in-scope BioSample, written by
+  `uv run baccurate-prepare index`. A BioSample is in scope if its submitted `Organism`, ANI
+  species, or AllTheBacteria species call maps to a registered taxon (same rule in `biosample` and
+  `accessions`). Columns:
   - `accession` - Pipeline-wide join key.
-  - `taxon_biosample` - Taxon key from the BioSample `Organism`, or `NA` for records that appear
-    only through AllTheBacteria.
+  - `taxon_biosample` - Taxon key from the BioSample `Organism`, or `NA` when in scope only through
+    a genome result.
+  - `ani_species` - Species name from `ncbi_ani_2026-12-22.tsv.gz`, registered or not. Multiple
+    assemblies must agree on one registered taxon or one unlisted taxon (taking the highest-ANI
+    name); `NA` if they disagree or no match is accepted.
+  - `ani_taxid` - NCBI Taxonomy ID of `ani_species`, or `NA`.
   - `in_atb` - `true` if the BioSample accession is present in the 2025-05 AllTheBacteria release,
     `false` otherwise.
   - `atb_species` - Raw GTDB-style classification label from AllTheBacteria 2025-05, or `NA` when
     the accession is absent from AllTheBacteria or has an `"unknown"` species call.
   - `atb_hq` - AllTheBacteria high-quality assembly flag (`true` or `false`), or `NA` when the
     accession is absent from AllTheBacteria.
-  - `taxid` - NCBI Taxonomy ID from the BioSample `Organism` field, or `NA` for records that appear
-    only through AllTheBacteria.
-  - `organism_value` - Unchanged BioSample `Organism` value, or `NA` for records that appear only
-    through AllTheBacteria.
+  - `taxid` - NCBI Taxonomy ID from the BioSample `Organism` field, or `NA` when in scope only
+    through a genome result.
+  - `organism_value` - Unchanged BioSample `Organism` value, or `NA` when in scope only through a
+    genome result.
   - `sra_run_accessions` - SRA run accessions joined with `,`, or `NA`.
   - `genbank_assembly_accessions` - Genome assembly accessions joined with `,`, or `NA`.
   - `refseq_assembly_accessions` - RefSeq genome assembly accessions joined with `,`, or `NA`.
@@ -38,7 +43,7 @@ This folder contains immutable pipeline inputs.
 
 - `biosample_index.provenance.yaml` - Portable provenance record written alongside
   `biosample_index.tsv.gz` by `uv run baccurate-prepare index`. Records the index digest and row
-  count, the seven upstream snapshot manifests used to build it, and direct input digests.
+  count, the eight upstream snapshot manifests used to build it, and direct input digests.
 
 - `atb_2025-05/species_calls.tsv.gz` - Upstream AllTheBacteria 2025-05 species calls snapshot
   (`Aggregated/Latest_2025-05/species_calls.tsv.gz`).
@@ -47,9 +52,24 @@ This folder contains immutable pipeline inputs.
   `atb_species`, `atb_hq`), generated from `atb_2025-05/species_calls.tsv.gz` with
   `uv run baccurate-prepare atb`.
 
+- `ncbi_ani_2026-12-22/` - NCBI's average nucleotide identity (ANI) report
+  (`ANI_report_prokaryotes.txt`) and its species-specific thresholds
+  (`prokaryote_ANI_species_specific_threshold.txt`).
+
+- `ncbi_ani_2026-12-22.tsv.gz` - One row for each GenBank assembly that has a BioSample and an
+  accepted match in the ANI report, sorted by BioSample and assembly. Generated from
+  `ncbi_ani_2026-12-22/` and `assembly_summary_genbank.txt` with `uv run baccurate-prepare ani`. Its
+  columns are:
+  - `accession` - BioSample accession.
+  - `assembly_accession` - GenBank assembly accession (version from the ANI report).
+  - `species_taxid` - NCBI Taxonomy ID of the best-matching species.
+  - `ani_species` - Species name from the ANI report.
+  - `ani` - Percent ANI to the best-matching type strain.
+
 - `id_lists/` - One `<taxon_key>.tsv` per NCBI taxonomy query, written by
   `uv run baccurate-prepare biosample`. Its `summary.tsv` records the taxon keys and their taxids.
-  Read by `uv run baccurate-prepare index`.
+  Read by `uv run baccurate-prepare accessions` and `uv run baccurate-prepare index`, which fail
+  when its taxon keys differ from `config/taxa.yaml`.
 
 - `sequence_accessions/` - Compressed two-column intermediate files generated from the SRA, GenBank
   Assembly, and RefSeq Assembly bulk reports: `sra_runs.tsv.gz`, `genbank_assemblies.tsv.gz`,

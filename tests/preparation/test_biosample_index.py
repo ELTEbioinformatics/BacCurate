@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import pytest
 
 from baccurate.paths import TAXA_YAML
-from baccurate.preparation import biosample_index
+from baccurate.preparation import ani, biosample_index
 from baccurate.preparation.cli import main
 from baccurate.provenance.biosample_index import (
     MANIFEST_ROLES,
@@ -25,6 +26,8 @@ from baccurate.provenance.snapshot_manifest import (
     SnapshotFile,
     SnapshotManifest,
 )
+from baccurate.taxon_registry.registry import load_taxon_registry
+from tests.conftest import create_taxonomy_dumps
 
 _MANIFEST_DATES = {
     "biosample": date(2026, 7, 9),
@@ -34,30 +37,22 @@ _MANIFEST_DATES = {
     "genbank": date(2026, 7, 10),
     "refseq": date(2026, 7, 10),
     "atb": date(2025, 5, 1),
+    "ani": date(2026, 12, 22),
 }
 _PREDATING_BIOSAMPLE = _MANIFEST_DATES["biosample"] - timedelta(days=1)
 
 
-def _write_gz_tsv(path: Path, rows: list[list[str]]) -> Path:
-    text = "".join("\t".join(row) + "\n" for row in rows)
-    path.write_bytes(gzip.compress(text.encode("utf-8")))
-    return path
-
-
 def _setup_inputs(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     *,
     biosample_derived_from: str | None = "test-biosample_dump",
+    taxa_yaml_path: Path = TAXA_YAML,
     **manifest_dates: date,
 ) -> dict[str, Any]:
     id_lists_dir = tmp_path / "id_lists"
-    id_lists_dir.mkdir(exist_ok=True)
-    (id_lists_dir / "summary.tsv").write_text(
-        "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
-        f"ecoli\t2026-07-09\t562 620\tbiosample.xml.gz\t4\tok\t{'0' * 64}\n"
-        f"abaumannii\t2026-07-09\t470\tbiosample.xml.gz\t0\tok\t{'0' * 64}\n",
-        encoding="utf-8",
-    )
+    taxon_keys = load_taxon_registry(taxa_yaml_path).taxon_keys
+    write_tsv(id_lists_dir / "summary.tsv", [["taxon_key"], *([key] for key in taxon_keys)])
     (id_lists_dir / "abaumannii.tsv").write_text("accession\ttaxid\torganism\n", encoding="utf-8")
     (id_lists_dir / "ecoli.tsv").write_text(
         "accession\ttaxid\torganism\n"
@@ -72,7 +67,7 @@ def _setup_inputs(
         ),
         encoding="utf-8",
     )
-    atb_path = _write_gz_tsv(
+    atb_path = write_tsv(
         tmp_path / "atb.tsv.gz",
         [
             ["accession", "atb_species", "atb_hq"],
@@ -81,8 +76,19 @@ def _setup_inputs(
             ["SAMN_BOTH_UNKNOWN", "unknown", "false"],
             ["SAMN_ATB_ONLY_REG", "Klebsiella variicola", "true"],
             ["SAMN_ATB_ONLY_UNREG", "Salmonella enterica", "true"],
+            ["SAMN_ANI_ONLY", "Salmonella enterica", "true"],
         ],
     )
+    ani_path = write_tsv(
+        tmp_path / "ani.tsv.gz",
+        [
+            list(ani.ANI_SPECIES_COLUMNS),
+            ["SAMN_ANI_ONLY", "GCA_2.1", "623", "Shigella flexneri", "98.5"],
+            ["SAMN_ANI_UNREG", "GCA_3.1", "28901", "Salmonella enterica", "99"],
+            ["SAMN_ATB_ONLY_REG", "GCA_4.1", "28901", "Salmonella enterica", "99"],
+        ],
+    )
+    taxonomy = create_taxonomy_dumps(tmp_path / "taxonomy")
 
     sequence_accessions_dir = tmp_path / "sequence_accessions"
     sequence_accessions_dir.mkdir(exist_ok=True)
@@ -91,7 +97,7 @@ def _setup_inputs(
         "sra_bioprojects.tsv.gz": [["SAMN_BOTH_REG", "PRJNA1"]],
     }
     for filename, column in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES:
-        _write_gz_tsv(
+        write_tsv(
             sequence_accessions_dir / filename,
             [["accession", column], *sequence_rows.get(filename, [])],
         )
@@ -102,7 +108,7 @@ def _setup_inputs(
         file = SnapshotFile(name=f"{role}.dat", sha256="0" * 64)
         manifest = (
             MultiFileSnapshotManifest(**fields, files=(file,))
-            if role == "taxonomy"
+            if role in biosample_index.MULTI_FILE_MANIFESTS
             else SnapshotManifest(
                 **fields,
                 file=file,
@@ -114,21 +120,32 @@ def _setup_inputs(
 
     return {
         "id_lists_dir": id_lists_dir,
+        "ani_path": ani_path,
         "atb_path": atb_path,
+        "nodes_dmp": taxonomy.nodes_dmp,
+        "merged_dmp": taxonomy.merged_dmp,
         "sequence_accessions_dir": sequence_accessions_dir,
         "output_path": tmp_path / "out" / "biosample_index.tsv.gz",
         "manifest_paths": manifest_paths,
     }
 
 
-def _cli_args(tmp_path: Path, **setup: Any) -> list[str]:
-    inputs = _setup_inputs(tmp_path, **setup)
+def _cli_args(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path], **setup: Any
+) -> list[str]:
+    inputs = _setup_inputs(tmp_path, write_tsv, **setup)
     args = [
         "index",
         "--id-lists-dir",
         str(inputs["id_lists_dir"]),
+        "--ani-path",
+        str(inputs["ani_path"]),
         "--atb-path",
         str(inputs["atb_path"]),
+        "--nodes-dmp",
+        str(inputs["nodes_dmp"]),
+        "--merged-dmp",
+        str(inputs["merged_dmp"]),
         "--sequence-accessions-dir",
         str(inputs["sequence_accessions_dir"]),
         "--output",
@@ -139,8 +156,10 @@ def _cli_args(tmp_path: Path, **setup: Any) -> list[str]:
     return args
 
 
-def test_cli_unifies_taxonomy_and_registered_atb_scope(tmp_path: Path) -> None:
-    assert main(_cli_args(tmp_path)) == 0
+def test_cli_unifies_taxonomy_and_registered_genome_results(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    assert main(_cli_args(tmp_path, write_tsv)) == 0
 
     out = tmp_path / "out"
     with gzip.open(out / "biosample_index.tsv.gz", "rt", encoding="utf-8") as stream:
@@ -150,6 +169,13 @@ def test_cli_unifies_taxonomy_and_registered_atb_scope(tmp_path: Path) -> None:
     ecoli = {"taxon_biosample": "ecoli", "taxid": "562", "organism_value": "Escherichia coli"}
     in_atb = {"in_atb": "true"}
     expected = {
+        "SAMN_ANI_ONLY": in_atb
+        | {
+            "ani_species": "Shigella flexneri",
+            "ani_taxid": "623",
+            "atb_species": "Salmonella enterica",
+            "atb_hq": "true",
+        },
         "SAMN_NCBI_ONLY": ecoli | {"in_atb": "false"},
         "SAMN_BOTH_REG": ecoli
         | in_atb
@@ -161,21 +187,28 @@ def test_cli_unifies_taxonomy_and_registered_atb_scope(tmp_path: Path) -> None:
         },
         "SAMN_BOTH_OUT": ecoli | in_atb | {"atb_species": "Salmonella enterica", "atb_hq": "false"},
         "SAMN_BOTH_UNKNOWN": ecoli | in_atb | {"atb_hq": "false"},
-        "SAMN_ATB_ONLY_REG": in_atb | {"atb_species": "Klebsiella variicola", "atb_hq": "true"},
+        "SAMN_ATB_ONLY_REG": in_atb
+        | {
+            "ani_species": "Salmonella enterica",
+            "ani_taxid": "28901",
+            "atb_species": "Klebsiella variicola",
+            "atb_hq": "true",
+        },
     }
     assert {row["accession"]: row for row in rows} == {
         accession: dict.fromkeys(columns, "NA") | {"accession": accession} | fields
         for accession, fields in expected.items()
     }
-    assert (out / "prepare_index.log").is_file()
 
 
-def test_cli_replaces_the_previous_index_without_a_backup(tmp_path: Path) -> None:
+def test_cli_replaces_the_previous_index_without_a_backup(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
     out = tmp_path / "out"
     out.mkdir()
     (out / "biosample_index.tsv.gz").write_bytes(b"previous")
 
-    assert main(_cli_args(tmp_path)) == 0
+    assert main(_cli_args(tmp_path, write_tsv)) == 0
 
     assert (out / "biosample_index.tsv.gz").read_bytes() != b"previous"
     assert sorted(path.name for path in out.iterdir()) == [
@@ -201,20 +234,25 @@ def test_cli_replaces_the_previous_index_without_a_backup(tmp_path: Path) -> Non
     ],
 )
 def test_cli_keeps_the_previous_index_when_manifests_disagree(
-    tmp_path: Path, setup: dict[str, Any], expected_log: str
+    tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    setup: dict[str, Any],
+    expected_log: str,
 ) -> None:
     out = tmp_path / "out"
     out.mkdir()
     (out / "biosample_index.tsv.gz").write_bytes(b"previous")
 
-    assert main(_cli_args(tmp_path, **setup)) == 1
+    assert main(_cli_args(tmp_path, write_tsv, **setup)) == 1
 
     assert (out / "biosample_index.tsv.gz").read_bytes() == b"previous"
     assert expected_log in (out / "prepare_index.log").read_text(encoding="utf-8")
 
 
-def test_prepare_logs_input_digests_and_writes_portable_provenance(tmp_path: Path) -> None:
-    inputs = _setup_inputs(tmp_path)
+def test_prepare_logs_input_digests_and_writes_portable_provenance(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    inputs = _setup_inputs(tmp_path, write_tsv)
 
     assert biosample_index.prepare(**inputs) == 0
 
@@ -224,7 +262,7 @@ def test_prepare_logs_input_digests_and_writes_portable_provenance(tmp_path: Pat
     provenance = BiosampleIndexProvenance.load(tmp_path / "out" / "biosample_index.provenance.yaml")
     assert provenance == BiosampleIndexProvenance(
         biosample_index=BiosampleIndexOutput(
-            name="biosample_index.tsv.gz", sha256=sha256_file(inputs["output_path"]), rows=5
+            name="biosample_index.tsv.gz", sha256=sha256_file(inputs["output_path"]), rows=6
         ),
         manifests={
             role: ManifestRecord(snapshot_id=f"test-{role}", manifest_sha256=sha256_file(path))
@@ -233,8 +271,13 @@ def test_prepare_logs_input_digests_and_writes_portable_provenance(tmp_path: Pat
         inputs=BiosampleIndexInputs(
             taxa_yaml_sha256=sha256_file(TAXA_YAML),
             atb_metadata=digest("atb.tsv.gz"),
+            ani_species_table=digest("ani.tsv.gz"),
+            taxonomy_dumps=tuple(
+                FileDigest(name=path.name, sha256=sha256_file(path))
+                for path in (inputs["nodes_dmp"], inputs["merged_dmp"])
+            ),
             id_lists_summary=digest("id_lists/summary.tsv"),
-            id_lists=(digest("id_lists/ecoli.tsv"), digest("id_lists/abaumannii.tsv")),
+            id_lists=(digest("id_lists/abaumannii.tsv"), digest("id_lists/ecoli.tsv")),
             sequence_accessions=tuple(
                 digest(f"sequence_accessions/{filename}")
                 for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
@@ -249,9 +292,11 @@ def test_prepare_logs_input_digests_and_writes_portable_provenance(tmp_path: Pat
 
 
 def test_prepare_rolls_back_index_and_provenance_when_provenance_write_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    inputs = _setup_inputs(tmp_path)
+    inputs = _setup_inputs(tmp_path, write_tsv)
     out = tmp_path / "out"
     out.mkdir()
     provenance_path = out / "biosample_index.provenance.yaml"
@@ -275,14 +320,16 @@ def test_prepare_rolls_back_index_and_provenance_when_provenance_write_fails(
 
 
 def test_prepare_respects_custom_taxa_yaml_and_provenance_path(
-    tmp_path: Path, standardization_fixture_resources
+    tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    standardization_fixture_resources,
 ) -> None:
     custom_taxa = standardization_fixture_resources.taxon_registry
     custom_provenance = tmp_path / "custom" / "index_prov.yaml"
 
     assert (
         biosample_index.prepare(
-            **_setup_inputs(tmp_path),
+            **_setup_inputs(tmp_path, write_tsv, taxa_yaml_path=custom_taxa),
             taxa_yaml_path=custom_taxa,
             provenance_path=custom_provenance,
         )

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from baccurate.preparation import biosample_index, orchestrator
+from baccurate.preparation import ani, biosample_index, orchestrator
 from baccurate.preparation.cli import main
 from baccurate.preparation.orchestrator import PreparationPaths, prepare_all
 from baccurate.provenance.biosample_index import BiosampleIndexProvenance, provenance_path_for
@@ -44,20 +44,11 @@ _BIOSAMPLE_RECORDS = [
 ]
 
 
-def _write_tsv(path: Path, rows: list[list[str]]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = "".join("\t".join(row) + "\n" for row in rows)
-    if path.suffix == ".gz":
-        path.write_bytes(gzip.compress(text.encode("utf-8")))
-    else:
-        path.write_text(text, encoding="utf-8")
-    return path
-
-
 @pytest.fixture
 def fixture_paths(
     tmp_path: Path,
     standardization_fixture_resources: StandardizationFixtureResources,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> PreparationPaths:
@@ -70,6 +61,10 @@ def fixture_paths(
         atb_snapshot=raw / "atb_2025-05" / "species_calls.tsv.gz",
         atb_metadata=raw / "atb_2025-05.tsv.gz",
         atb_manifest=manifests / "atb.yaml",
+        ani_report=raw / "ani" / "ANI_report_prokaryotes.txt",
+        ani_thresholds=raw / "ani" / "prokaryote_ANI_species_specific_threshold.txt",
+        ani_species_table=raw / "ani.tsv.gz",
+        ani_manifest=manifests / "ncbi_ani.yaml",
         biosample_dump=raw / "biosample_set.xml.gz",
         biosample_subset=raw / "biosamples.xml.gz",
         biosample_manifest=manifests / "biosample.yaml",
@@ -91,7 +86,7 @@ def fixture_paths(
         taxa_yaml=taxa_yaml,
         index_output=raw / "biosample_index.tsv.gz",
     )
-    _write_tsv(
+    write_tsv(
         paths.atb_snapshot,
         [
             _SPECIES_CALLS_HEADER,
@@ -100,6 +95,11 @@ def fixture_paths(
             ["SAMN_OUT", "Salmonella enterica", "Salmonella enterica", "T"],
         ],
     )
+    write_tsv(
+        paths.ani_report,
+        [list(ani.REPORT_COLUMNS), ["GCA_000000001.1", "562", "Escherichia coli", "98", "na"]],
+    )
+    write_tsv(paths.ani_thresholds, [list(ani.THRESHOLD_COLUMNS)])
     write_biosample_dump(paths.biosample_dump, _BIOSAMPLE_RECORDS)
     paths.bioproject_snapshot.write_bytes(gzip.compress(b"<PackageSet />\n"))
     write_dmp(paths.nodes_dmp, _NODES)
@@ -108,7 +108,7 @@ def fixture_paths(
         encoding="utf-8",
     )
     write_dmp(paths.merged_dmp, _MERGED)
-    _write_tsv(
+    write_tsv(
         paths.sra_snapshot,
         [
             _SRA_COLUMNS,
@@ -117,7 +117,7 @@ def fixture_paths(
             ["ERR3", "RUN", "live", "public", "1", "SAMN_OUT", "-", "PRJEB3"],
         ],
     )
-    _write_tsv(
+    write_tsv(
         paths.genbank_snapshot,
         [
             _ASSEMBLY_HEADER,
@@ -125,7 +125,7 @@ def fixture_paths(
             ["GCA_000000002.1", "latest", "SAMN_OUT", "PRJNA2"],
         ],
     )
-    _write_tsv(
+    write_tsv(
         paths.refseq_snapshot,
         [
             _ASSEMBLY_HEADER,
@@ -135,7 +135,7 @@ def fixture_paths(
     return paths
 
 
-def test_prepare_all_runs_all_six_steps_end_to_end(fixture_paths: PreparationPaths) -> None:
+def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths) -> None:
     assert prepare_all(paths=fixture_paths) == 0
 
     with gzip.open(fixture_paths.index_output, "rt", encoding="utf-8") as stream:
@@ -150,6 +150,8 @@ def test_prepare_all_runs_all_six_steps_end_to_end(fixture_paths: PreparationPat
             "refseq_assembly_accessions": "GCF_000000001.1",
         },
         "SAMN_ATB_ONLY": {
+            "ani_species": "Escherichia coli",
+            "ani_taxid": "562",
             "in_atb": "true",
             "atb_species": "Escherichia coli",
             "atb_hq": "false",
@@ -240,7 +242,9 @@ def test_prepare_all_uses_custom_taxa_yaml_across_all_steps(
     assert provenance.inputs.taxa_yaml_sha256 == sha256_file(custom_taxa)
 
 
-def test_prepare_all_runs_only_the_requested_step_slice(fixture_paths: PreparationPaths) -> None:
+def test_prepare_all_runs_only_the_requested_step_slice(
+    fixture_paths: PreparationPaths, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
     raw = fixture_paths.index_output.parent
     fixture_paths.bioproject_snapshot.unlink()
     fixture_paths.sra_snapshot.unlink()
@@ -258,7 +262,7 @@ def test_prepare_all_runs_only_the_requested_step_slice(fixture_paths: Preparati
     taxonomy_log_before = (raw / "prepare_taxonomy.log").read_text(encoding="utf-8")
     atb_log_before = (raw / "prepare_atb.log").read_text(encoding="utf-8")
     fixture_paths.bioproject_snapshot.write_bytes(gzip.compress(b"<PackageSet />\n"))
-    _write_tsv(
+    write_tsv(
         fixture_paths.sra_snapshot,
         [_SRA_COLUMNS, ["ERR1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"]],
     )
@@ -330,6 +334,7 @@ def test_prepare_all_no_subset_keeps_existing_subset_when_running_full_pipeline(
     ("attr", "step_name"),
     [
         ("names_dmp", "taxonomy"),
+        ("genbank_snapshot", "ani"),
         ("bioproject_snapshot", "bioproject"),
         ("sra_snapshot", "accessions"),
         ("taxa_yaml", "biosample"),
@@ -496,8 +501,14 @@ def test_cli_index_forwards_taxa_yaml_and_provenance_path(
             "index",
             "--id-lists-dir",
             str(fixture_paths.id_lists_dir),
+            "--ani-path",
+            str(fixture_paths.ani_species_table),
             "--atb-path",
             str(fixture_paths.atb_metadata),
+            "--nodes-dmp",
+            str(fixture_paths.nodes_dmp),
+            "--merged-dmp",
+            str(fixture_paths.merged_dmp),
             "--sequence-accessions-dir",
             str(fixture_paths.sequence_accessions_dir),
             "--output",

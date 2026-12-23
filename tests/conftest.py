@@ -105,6 +105,15 @@ class ExtractedMetadataFiles:
     bioproject_manifest_path: Path
     provenance_path: Path
 
+    def replace_contents(self, content: str) -> None:
+        """Replace the extracted metadata TSV and rewrite its provenance file to match."""
+        self.extracted_metadata_path.write_text(content, encoding="utf-8")
+        ExtractedMetadataProvenance.create(
+            biosample_manifest_path=self.biosample_manifest_path,
+            bioproject_manifest_path=self.bioproject_manifest_path,
+            extracted_metadata_path=self.extracted_metadata_path,
+        ).write(self.provenance_path)
+
 
 @dataclass(frozen=True, slots=True)
 class PairedSnapshots:
@@ -334,6 +343,15 @@ def extracted_metadata_files(
     return make_extracted_metadata_files()
 
 
+SUBMITTED_ECOLI = {
+    "taxon_key": "ecoli",
+    "taxon": "Escherichia coli",
+    "in_atb": "false",
+    "taxon_source": "submitted",
+    "taxon_match": "not_checked",
+}
+
+
 # --- DatasetBuilder fixture ---
 
 
@@ -387,6 +405,94 @@ def fixture_dataset_builder(fixture_dataset_builder_factory) -> DatasetBuilder:
 
 
 # --- Artifact writers ---
+
+
+DEFAULT_TEST_TAXONOMY_NODES: tuple[tuple[int, int, str, str], ...] = (
+    (1, 1, "no rank", "root"),
+    (131567, 1, "cellular root", "cellular organisms"),
+    (2, 131567, "domain", "Bacteria"),
+    (2759, 131567, "domain", "Eukaryota"),
+    (1224, 2, "phylum", "Pseudomonadota"),
+    (1236, 1224, "class", "Gammaproteobacteria"),
+    (91347, 1236, "order", "Enterobacterales"),
+    (543, 91347, "family", "Enterobacteriaceae"),
+    (561, 543, "genus", "Escherichia"),
+    (562, 561, "species", "Escherichia coli"),
+    (208962, 561, "species", "Escherichia albertii"),
+    (208963, 208962, "no rank", "unclassified Escherichia albertii"),
+    (208964, 208963, "strain", "Escherichia albertii strain X"),
+    (620, 543, "genus", "Shigella"),
+    (623, 620, "species", "Shigella flexneri"),
+    (570, 543, "genus", "Klebsiella"),
+    (573, 570, "species", "Klebsiella pneumoniae"),
+    (244366, 570, "species", "Klebsiella variicola"),
+    (2026240, 570, "species", "Klebsiella quasivariicola"),
+    (2489010, 570, "species", "Klebsiella africana"),
+    (2608929, 570, "no rank", "unclassified Klebsiella"),
+    (576, 2608929, "species", "Klebsiella sp."),
+    (2890311, 543, "no rank", "Klebsiella/Raoultella group"),
+    (590, 543, "genus", "Salmonella"),
+    (28901, 590, "species", "Salmonella enterica"),
+    (1350, 2, "genus", "Enterococcus"),
+    (1352, 1350, "species", "Enterococcus faecium"),
+    (49928, 2, "no rank", "unclassified Bacteria"),
+    (1869227, 49928, "species", "bacterium"),
+    (48479, 2, "no rank", "environmental samples"),
+    (77133, 48479, "species", "uncultured bacterium"),
+    (100271, 2759, "no rank", "environmental samples"),
+    (100272, 100271, "species", "uncultured eukaryote"),
+    (2787823, 1, "no rank", "unclassified entries"),
+    (12908, 2787823, "no rank", "unclassified sequences"),
+    (1427524, 12908, "species", "mixed sample"),
+)
+
+DEFAULT_TEST_TAXONOMY_MERGED: tuple[tuple[int, int], ...] = (
+    (990001, 576),
+    (990002, 208962),
+    (990003, 28901),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TaxonomyDumps:
+    """Compact synthetic NCBI Taxonomy .dmp files for hermetic tests."""
+
+    nodes_dmp: Path
+    names_dmp: Path
+    merged_dmp: Path
+
+
+def create_taxonomy_dumps(
+    directory: Path,
+    *,
+    nodes: Sequence[tuple[int, int, str, str]] = DEFAULT_TEST_TAXONOMY_NODES,
+    merged: Sequence[tuple[int, int]] | None = DEFAULT_TEST_TAXONOMY_MERGED,
+) -> TaxonomyDumps:
+    """Write compact synthetic nodes.dmp, names.dmp, and optional merged.dmp files."""
+    directory.mkdir(parents=True, exist_ok=True)
+    nodes_dmp = directory / "nodes.dmp"
+    names_dmp = directory / "names.dmp"
+    merged_dmp = directory / "merged.dmp"
+    nodes_dmp.write_text(
+        "".join(f"{taxid}\t|\t{parent}\t|\t{rank}\t|\n" for taxid, parent, rank, _ in nodes),
+        encoding="utf-8",
+    )
+    names_dmp.write_text(
+        "".join(f"{taxid}\t|\t{name}\t|\t\t|\tscientific name\t|\n" for taxid, _, _, name in nodes),
+        encoding="utf-8",
+    )
+    if merged is not None:
+        merged_dmp.write_text(
+            "".join(f"{old}\t|\t{new}\t|\n" for old, new in merged),
+            encoding="utf-8",
+        )
+    return TaxonomyDumps(nodes_dmp=nodes_dmp, names_dmp=names_dmp, merged_dmp=merged_dmp)
+
+
+@pytest.fixture
+def write_taxonomy_dumps() -> Callable[..., TaxonomyDumps]:
+    """Return the helper that writes compact synthetic NCBI Taxonomy .dmp files."""
+    return create_taxonomy_dumps
 
 
 def _write_extracted_metadata(

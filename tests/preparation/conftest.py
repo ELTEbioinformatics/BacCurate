@@ -21,6 +21,17 @@ def fixture_registry(
 
 
 @pytest.fixture
+def write_tsv() -> Callable[[Path, list[list[str]]], Path]:
+    def write(path: Path, rows: list[list[str]]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = "".join("\t".join(row) + "\n" for row in rows).encode("utf-8")
+        path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
+        return path
+
+    return write
+
+
+@pytest.fixture
 def write_dmp() -> Callable[[Path, list[tuple[int, int]]], Path]:
     def write(path: Path, pairs: list[tuple[int, int]]) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

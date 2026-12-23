@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from lxml import etree
 
-from baccurate.preparation import biosample
+from baccurate.preparation import ani, biosample
 from baccurate.preparation.cli import main
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
@@ -23,6 +23,7 @@ _RECORDS = [
     ("SAMN_RETIRED", "11", "Escherichia coli"),
     ("SAMN_SECOND_SEED", "620", "Shigella"),
     ("SAMN_ATB_ONLY", "999", "Unclassified"),
+    ("SAMN_ANI_ONLY", "999", "Unclassified"),
     ("SAMN_OUT", "999", "Unclassified"),
     ("SAMN_ACINETO", "470", "Acinetobacter baumannii"),
 ]
@@ -31,6 +32,7 @@ _RECORDS = [
 @pytest.fixture
 def inputs(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> dict[str, Path]:
@@ -43,6 +45,13 @@ def inputs(
     )
     return {
         "dump_path": write_biosample_dump(tmp_path / "biosample_set.xml.gz", _RECORDS),
+        "ani_path": write_tsv(
+            tmp_path / "ani.tsv.gz",
+            [
+                list(ani.ANI_SPECIES_COLUMNS),
+                ["SAMN_ANI_ONLY", "GCA_1.1", "562", "Escherichia coli", "98"],
+            ],
+        ),
         "atb_path": atb_path,
         "nodes_dmp": write_dmp(tmp_path / "nodes.dmp", _NODES),
         "merged_dmp": write_dmp(tmp_path / "merged.dmp", _MERGED),
@@ -153,6 +162,8 @@ def _prepare(inputs: dict[str, Path], out: Path, *extra: str) -> int:
         [
             "biosample",
             str(inputs["dump_path"]),
+            "--ani",
+            str(inputs["ani_path"]),
             "--atb",
             str(inputs["atb_path"]),
             "--nodes-dmp",
