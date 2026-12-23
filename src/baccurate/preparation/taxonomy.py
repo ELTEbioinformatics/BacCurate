@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from baccurate.adapters.script_logging import script_logging
+from baccurate.preparation.prerequisites import require_files
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotFile
@@ -15,13 +16,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/"
 DEFAULT_SNAPSHOT_ID_PREFIX = "ncbi-taxonomy"
-
-
-def _require_files(*paths: Path) -> tuple[Path, ...]:
-    missing = [str(path) for path in paths if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"missing NCBI Taxonomy files: {', '.join(missing)}")
-    return paths
 
 
 def build(
@@ -33,8 +27,10 @@ def build(
     retrieved_on: date,
     url: str = DEFAULT_URL,
 ) -> None:
+    dmp_paths = (nodes_dmp, names_dmp, merged_dmp)
+    require_files(*dmp_paths)
     files = []
-    for path in _require_files(nodes_dmp, names_dmp, merged_dmp):
+    for path in dmp_paths:
         sha256 = sha256_file(path)
         log.info("input: %s | sha256: %s", path, sha256)
         files.append(SnapshotFile(name=path.name, sha256=sha256))
@@ -67,9 +63,10 @@ def prepare(
     with script_logging(log, log_dir / "prepare_taxonomy.log"):
         try:
             if retrieved_on is None:
+                dmp_paths = (nodes_dmp, names_dmp, merged_dmp)
+                require_files(*dmp_paths)
                 retrieved_on = max(
-                    datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
-                    for path in _require_files(nodes_dmp, names_dmp, merged_dmp)
+                    datetime.fromtimestamp(path.stat().st_mtime, UTC).date() for path in dmp_paths
                 )
             build(
                 nodes_dmp=nodes_dmp,
