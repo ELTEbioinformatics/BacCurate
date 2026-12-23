@@ -1,0 +1,10 @@
+snapshot_id: ncbi-ani-2026-12-22
+provider: NCBI Assembly
+url: https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/
+retrieved_on: 2026-12-22
+snapshot_as_of: null
+files:
+- name: ANI_report_prokaryotes.txt
+  sha256: 0cb00087a9917387e4f596284013c70defa5455234ed033bebb0f3be4ed1af09
+- name: prokaryote_ANI_species_specific_threshold.txt
+  sha256: 02e723095fbdee23bbc08e9bbfddb19b8dd283ade1e16109c8401ff93d40cc97
