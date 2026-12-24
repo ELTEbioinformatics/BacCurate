@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -47,7 +48,7 @@ from baccurate.targets import (
     StandardizationTarget,
 )
 from baccurate.taxon_registry.registry import load_taxon_registry
-from tests.conftest import SUBMITTED_ECOLI
+from tests.conftest import SUBMITTED_ECOLI, UNLISTED_SUBMITTED_AS_ECOLI
 
 ROOT = Path(__file__).parents[2]
 SELECTION_CONFIG_PATH = ROOT / "config" / "selection.yaml"
@@ -166,6 +167,7 @@ def build_dataset(
                 host_config=host_config,
                 location_config=location_config,
                 isolation_source_config=isolation_source_config,
+                isolation_source_reasoning_destination=destination.with_name("reasoning.jsonl"),
                 llm_settings=LLMSettings(None, None, "test-model"),
                 disable_progress=True,
             )
@@ -514,10 +516,28 @@ def test_equivalent_vocabulary_order_produces_byte_stable_dataset(
     assert built_datasets[0].content == built_datasets[1].content
 
 
+@pytest.fixture
+def fake_llm_isolation_source_factory(
+    fake_llm_client,
+) -> Callable[..., IsolationSourceStandardizer]:
+    def build(config: IsolationSourceConfig, logger: object) -> IsolationSourceStandardizer:
+        standardizer = IsolationSourceStandardizer(
+            config,
+            client=None,
+            llm_settings=LLMSettings(None, None, "test-model"),
+            result_logger=logger,
+        )
+        standardizer.pipeline.client = fake_llm_client
+        return standardizer
+
+    return build
+
+
 def test_failed_isolation_source_classification_skips_record_and_continues(
     tmp_path: Path,
     build_dataset,
     fake_llm_client,
+    fake_llm_isolation_source_factory,
 ) -> None:
     invalid_answer = fake_llm_client.answer(
         reasoning="The sample names an unsupported anatomical site.",
@@ -549,19 +569,6 @@ def test_failed_isolation_source_classification_skips_record_and_continues(
     host_config, taxonomy_path = _minimal_host_components(tmp_path)
     isolation_source_config = _isolation_source_config(tmp_path)
 
-    def isolation_source_factory(
-        config: IsolationSourceConfig,
-        logger: object,
-    ) -> IsolationSourceStandardizer:
-        standardizer = IsolationSourceStandardizer(
-            config,
-            client=None,
-            llm_settings=LLMSettings(None, None, "test-model"),
-            result_logger=logger,
-        )
-        standardizer.pipeline.client = fake_llm_client
-        return standardizer
-
     built = build_dataset(
         [
             _dated_record(
@@ -582,7 +589,7 @@ def test_failed_isolation_source_classification_skips_record_and_continues(
             config,
             taxonomy_path,
         ),
-        isolation_source_standardizer_factory=isolation_source_factory,
+        isolation_source_standardizer_factory=fake_llm_isolation_source_factory,
     )
 
     records = {record["accession"]: record for record in built.records}
@@ -594,6 +601,7 @@ def test_failed_isolation_source_classification_skips_record_and_continues(
     assert records["RECOVERED_CLASSIFICATION"]["iso_term_ids"] == "BACC:0000004"
     assert [call["max_retries"] for call in fake_llm_client.calls] == [3, 3]
     assert built.statistics.isolation_source is not None
+    assert built.statistics.isolation_source.by_taxon.keys() == {"ecoli"}
     assert built.statistics.isolation_source.aggregate.rejected == 1
     assert built.statistics.isolation_source.aggregate.standardized == 1
     assert built.statistics.isolation_source.aggregate.diagnostics == {
@@ -611,6 +619,72 @@ def test_failed_isolation_source_classification_skips_record_and_continues(
             )
         }
     }
+
+
+def test_unlisted_records_are_counted_apart_and_keep_their_values(
+    tmp_path: Path,
+    build_dataset,
+    fake_llm_client,
+    fake_llm_isolation_source_factory,
+) -> None:
+    def respond(response_model: type[BaseModel]) -> object:
+        answer = fake_llm_client.answer(evidence_level="sample", source_type="environmental")
+        with pytest.raises(ValidationError):
+            response_model.model_validate({**answer, "body_site": ["nasal cavity"]})
+        return response_model.model_validate(answer)
+
+    fake_llm_client.behavior = respond
+    host_config, taxonomy_path = _minimal_host_components(tmp_path)
+    built = build_dataset(
+        [
+            _dated_record(
+                accession,
+                loc_attr_orig="geo_loc_name",
+                loc_val_orig="Germany",
+                host_attr_orig="host",
+                host_val_orig="Homo sapiens",
+                iso_attr_orig="isolation_source",
+                iso_val_orig=f"material {accession}",
+                **taxon_values,
+            )
+            for accession, taxon_values in (
+                ("REGISTERED", {}),
+                ("UNLISTED", UNLISTED_SUBMITTED_AS_ECOLI),
+            )
+        ],
+        tuple(StandardizationTarget),
+        location_config=_location_config(),
+        host_config=host_config,
+        isolation_source_config=_isolation_source_config(tmp_path),
+        location_standardizer_factory=_location_standardizer,
+        host_standardizer_factory=lambda config, _logger: HostStandardizer(config, taxonomy_path),
+        isolation_source_standardizer_factory=fake_llm_isolation_source_factory,
+    )
+
+    statistics = built.statistics
+    for target in (
+        statistics.date,
+        statistics.location,
+        statistics.host,
+        statistics.isolation_source,
+    ):
+        assert {
+            group: (counts.processed, counts.standardized)
+            for group, counts in target.by_taxon.items()
+        } == {"ecoli": (1, 1), "unlisted": (1, 1)}
+    for group, accession in (("ecoli", "REGISTERED"), ("unlisted", "UNLISTED")):
+        labels = statistics.isolation_source.by_taxon[group].invented_labels
+        assert labels["body_site"]["nasal cavity"].accessions == {accession: 1}
+
+    ignored = {"accession", *TAXON_COLUMNS, "iso_val_orig"}
+    registered, unlisted = (
+        {column: value for column, value in record.items() if column not in ignored}
+        for record in built.records
+    )
+    assert unlisted == registered
+
+    reasoning = (tmp_path / "extracted" / "reasoning.jsonl").read_text(encoding="utf-8")
+    assert [json.loads(line)["taxon_key"] for line in reasoning.splitlines()] == ["ecoli"] * 2
 
 
 def test_unrequested_targets_omit_columns_instead_of_serializing_empty(

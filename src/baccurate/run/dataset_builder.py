@@ -15,6 +15,7 @@ from baccurate.adapters.progress import make_progress_bar
 from baccurate.extraction import (
     SEQUENCE_ACCESSION_COLUMNS,
     TAXON_COLUMNS,
+    TaxonMatch,
     require_columns,
     validate_taxon_values,
 )
@@ -72,6 +73,14 @@ from baccurate.targets import (
 from baccurate.taxon_registry.registry import TaxonRegistry
 
 logger = logging.getLogger(__name__)
+
+UNLISTED_REPORTING_GROUP = "unlisted"
+
+
+def _reporting_group(extracted_record: Mapping[str, str]) -> str:
+    if (extracted_record.get("taxon_match") or "").strip() == TaxonMatch.UNLISTED_TAXON:
+        return UNLISTED_REPORTING_GROUP
+    return (extracted_record.get("taxon_key") or "").strip()
 
 
 def _aggregate[Statistics](by_taxon: Mapping[str, Statistics], total: Statistics) -> Statistics:
@@ -394,10 +403,11 @@ class DatasetBuilder:
             extracted_row_counts = self._count_selected_extracted_rows(
                 request.extracted_metadata, taxa
             )
+            reporting_groups = tuple(extracted_row_counts)
             if StandardizationTarget.DATE in targets:
                 date_standardizers = {
-                    taxon: RecordDateStandardizer(snapshot_pair.metadata_reference_date)
-                    for taxon in taxa
+                    group: RecordDateStandardizer(snapshot_pair.metadata_reference_date)
+                    for group in reporting_groups
                 }
             else:
                 date_standardizers = {}
@@ -458,30 +468,30 @@ class DatasetBuilder:
                 else None
             )
             date_stats = {
-                taxon: DateStatistics(
+                group: DateStatistics(
                     diagnostics=standardizer.diagnostic_counts,
                     parsed_date_rejections=standardizer.rejection_counts,
                     notices=standardizer.notice_counts,
                 )
-                for taxon, standardizer in date_standardizers.items()
+                for group, standardizer in date_standardizers.items()
             }
             location_stats = (
-                {taxon: LocationStatistics() for taxon in taxa}
+                {group: LocationStatistics() for group in reporting_groups}
                 if location_standardizer is not None
                 else {}
             )
             host_stats = (
-                {taxon: HostStatistics() for taxon in taxa}
+                {group: HostStatistics() for group in reporting_groups}
                 if StandardizationTarget.HOST in targets
                 else {}
             )
             isolation_source_stats = (
-                {taxon: IsolationSourceStatistics() for taxon in taxa}
+                {group: IsolationSourceStatistics() for group in reporting_groups}
                 if isolation_source_standardizer is not None
                 else {}
             )
             ontology_gaps: dict[str, Counter[IsolationSourceOntologyGapDiagnostic]] = {
-                taxon: Counter() for taxon in isolation_source_stats
+                group: Counter() for group in isolation_source_stats
             }
             rows_written = 0
             try:
@@ -570,12 +580,15 @@ class DatasetBuilder:
         input_path: Path,
         taxa: Sequence[str],
     ) -> dict[str, int]:
+        """Count selected rows per requested taxon (always present)
+        and ``unlisted`` (only if non-zero)."""
         counts = dict.fromkeys(taxa, 0)
         with Path(input_path).open("r", encoding="utf-8", newline="") as stream:
             for record in csv.DictReader(stream, delimiter="\t"):
                 taxon_key = (record.get("taxon_key") or "").strip()
-                if taxon_key in counts:
-                    counts[taxon_key] += 1
+                if taxon_key in taxa:
+                    group = _reporting_group(record)
+                    counts[group] = counts.get(group, 0) + 1
         return counts
 
     @staticmethod
@@ -622,11 +635,12 @@ class DatasetBuilder:
                 validate_taxon_values(extracted_record, request.taxon_registry, record_id=accession)
                 if taxon_key not in selected:
                     continue
+                reporting_group = _reporting_group(extracted_record)
                 date_outcome = None
-                if taxon_key in date_standardizers:
-                    stats = date_stats[taxon_key]
+                if date_standardizers:
+                    stats = date_stats[reporting_group]
                     stats.processed += 1
-                    date_outcome = date_standardizers[taxon_key].standardize(extracted_record)
+                    date_outcome = date_standardizers[reporting_group].standardize(extracted_record)
                     if date_outcome is None:
                         stats.rejected += 1
                     else:
@@ -640,7 +654,7 @@ class DatasetBuilder:
                 location_outcome = None
                 location_result: LocationOutcome | LocationRejection | None = None
                 if location_standardizer is not None:
-                    stats = location_stats[taxon_key]
+                    stats = location_stats[reporting_group]
                     stats.processed += 1
                     location_result = location_standardizer.standardize(extracted_record)
                     stats.coordinate_decodes += location_result.coordinate_decodes
@@ -652,7 +666,7 @@ class DatasetBuilder:
                         location_review_worklist.observe(
                             location_result.unresolved_inputs,
                             accession=accession,
-                            taxon_key=taxon_key,
+                            reporting_group=reporting_group,
                         )
                     if isinstance(location_result, LocationRejection):
                         stats.rejected += 1
@@ -672,7 +686,7 @@ class DatasetBuilder:
                     isolation_source_result = host_isolation_source_result.isolation_source
 
                     if host_stats:
-                        host_taxon_stats = host_stats[taxon_key]
+                        host_taxon_stats = host_stats[reporting_group]
                         host_taxon_stats.processed += 1
                         host_taxon_stats.diagnostics.update(
                             host_isolation_source_result.diagnostics.host
@@ -694,12 +708,12 @@ class DatasetBuilder:
                     if host_lineage is not None and host_outcome.standardized is not None:
                         lineage_outcome = host_lineage.enrich(host_outcome.standardized.taxid)
 
-                    isolation_source_taxon_stats = isolation_source_stats[taxon_key]
+                    isolation_source_taxon_stats = isolation_source_stats[reporting_group]
                     isolation_source_taxon_stats.processed += 1
                     isolation_source_taxon_stats.diagnostics.update(
                         host_isolation_source_result.diagnostics.isolation_source
                     )
-                    ontology_gaps[taxon_key].update(
+                    ontology_gaps[reporting_group].update(
                         isolation_source_result.ontology_gap_diagnostics
                     )
                     isolation_source_taxon_stats.host_recovery_passes += int(
@@ -722,7 +736,7 @@ class DatasetBuilder:
                             isolation_source_result.evidence_level
                         ] += 1
                 elif host_standardizer is not None:
-                    stats = host_stats[taxon_key]
+                    stats = host_stats[reporting_group]
                     stats.processed += 1
                     host_result = host_standardizer.standardize(extracted_record)
                     host_outcome = host_result
@@ -784,8 +798,8 @@ class DatasetBuilder:
     ) -> DatasetBuildStatistics:
         isolation_source_statistics = None
         if isolation_source_stats:
-            for taxon, stats in isolation_source_stats.items():
-                stats.invented_labels = invented_label_inventory(ontology_gaps[taxon])
+            for group, stats in isolation_source_stats.items():
+                stats.invented_labels = invented_label_inventory(ontology_gaps[group])
             aggregate = _aggregate(isolation_source_stats, IsolationSourceStatistics())
             aggregate.invented_labels = invented_label_inventory(
                 sum(ontology_gaps.values(), Counter())

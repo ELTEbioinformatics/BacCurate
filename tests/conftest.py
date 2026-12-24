@@ -351,6 +351,14 @@ SUBMITTED_ECOLI = {
     "taxon_match": "not_checked",
 }
 
+UNLISTED_SUBMITTED_AS_ECOLI = {
+    **SUBMITTED_ECOLI,
+    "taxon": "Salmonella enterica",
+    "ani_species": "Salmonella enterica",
+    "taxon_source": "ncbi_ani",
+    "taxon_match": "unlisted_taxon",
+}
+
 
 # --- DatasetBuilder fixture ---
 
