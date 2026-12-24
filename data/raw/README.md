@@ -43,9 +43,9 @@ This folder contains immutable pipeline inputs.
 
 - `biosample_index.provenance.yaml` - Portable provenance record written alongside
   `biosample_index.tsv.gz` by `uv run baccurate-prepare index`. Records the index digest and row
-  count, the eight upstream snapshot manifests used to build it, and direct input digests.
+  count, the upstream snapshot manifests used to build it, and direct input digests.
 
-- `atb_2025-05/species_calls.tsv.gz` - Upstream AllTheBacteria 2025-05 species calls snapshot
+- `atb_2025-05/species_calls.tsv.gz` - AllTheBacteria 2025-05 species calls snapshot
   (`Aggregated/Latest_2025-05/species_calls.tsv.gz`).
 
 - `atb_2025-05.tsv.gz` - Normalized AllTheBacteria 2025-05 metadata table (`accession`,
@@ -56,10 +56,8 @@ This folder contains immutable pipeline inputs.
   (`ANI_report_prokaryotes.txt`) and its species-specific thresholds
   (`prokaryote_ANI_species_specific_threshold.txt`).
 
-- `ncbi_ani_2026-12-22.tsv.gz` - One row for each GenBank assembly that has a BioSample and an
-  accepted match in the ANI report, sorted by BioSample and assembly. Generated from
-  `ncbi_ani_2026-12-22/` and `assembly_summary_genbank.txt` with `uv run baccurate-prepare ani`. Its
-  columns are:
+- `ncbi_ani_2026-12-22.tsv.gz` - One row per GenBank assembly with a BioSample and an accepted ANI match, sorted by BioSample and assembly. Accepted matches meet the species threshold (96% default), have >=50% query coverage, and are not marked `low-coverage` or `contaminated`. Generated from
+  `ncbi_ani_2026-12-22/` and `assembly_summary_genbank.txt` with `uv run baccurate-prepare ani`. Columns:
   - `accession` - BioSample accession.
   - `assembly_accession` - GenBank assembly accession (version from the ANI report).
   - `species_taxid` - NCBI Taxonomy ID of the best-matching species.

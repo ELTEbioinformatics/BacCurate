@@ -18,26 +18,26 @@ def _commented(columns: tuple[str, ...]) -> list[str]:
 
 
 _REPORT_ROWS = [
-    [*_commented(ani.REPORT_COLUMNS), "taxonomy-check-status"],
-    ["GCA_9.1", "1", "Listed species", "97.50", "species-match", "OK"],
-    ["GCA_2.1", "1", "Listed species", "97.49", "species-match", "OK"],
-    ["GCA_3.1", "2", "Unlisted species", "96.00", "mismatch", "Inconclusive"],
-    ["GCA_4.1", "2", "Unlisted species", "95.99", "species-match", "OK"],
-    ["GCA_5.1", "2", "Unlisted species", "99.00", "low-coverage", "OK"],
-    ["GCA_7.1", "2", "Unlisted species", "99.00", "species-match", "OK"],
-    ["GCA_8.1", "2", "Unlisted species", "99.00", "species-match", "OK"],
-    ["GCA_9.2", "1", "Listed species", "98.00", "species-match", "OK"],
-    ["GCA_10.1", "na", "na", "na", "na", "na"],
+    [*_commented(ani.REPORT_COLUMNS), "best-match-type-scoverage", "taxonomy-check-status"],
+    ["GCA_9.1", "na", "1", "Listed species", "97.50", "90", "species-match", "90", "OK"],
+    ["GCA_2.1", "na", "1", "Listed species", "97.49", "90", "species-match", "90", "OK"],
+    ["GCA_3.1", "na", "2", "Unlisted species", "96.00", "50.00", "mismatch", "20", "Inconclusive"],
+    ["GCA_4.1", "na", "2", "Unlisted species", "95.99", "90", "species-match", "90", "OK"],
+    ["GCA_5.1", "na", "2", "Unlisted species", "99.00", "90", "low-coverage", "9", "OK"],
+    ["GCA_7.1", "na", "2", "Unlisted species", "99.00", "90", "species-match", "90", "OK"],
+    ["GCA_8.1", "na", "2", "Unlisted species", "99.00", "90", "species-match", "90", "OK"],
+    ["GCA_9.2", "partial", "1", "Listed species", "98.00", "90", "species-match", "90", "OK"],
+    ["GCA_10.1", "na", "na", "na", "na", "na", "na", "na", "na"],
+    ["GCA_11.1", "na", "2", "Unlisted species", "99.00", "49.99", "species-match", "90", "OK"],
+    ["GCA_12.1", "contaminated", "2", "Unlisted species", "99.00", "90", "mismatch", "90", "OK"],
+    ["GCA_13.1", "partial; contaminated", "2", "Unlisted species", "99", "9", "na", "9", "OK"],
 ]
 _SUMMARY_ROWS = [
     ["##  See the README"],
     _commented(ani.ASSEMBLY_SUMMARY_COLUMNS),
     ["GCA_9.1", "SAMN1"],
-    ["GCA_2.1", "SAMN2"],
+    *([f"GCA_{n}.1", f"SAMN{n}"] for n in (2, 3, 4, 5, 11, 12, 13)),
     ["GCA_3.2", "SAMN_OTHER_VERSION"],
-    ["GCA_3.1", "SAMN3"],
-    ["GCA_4.1", "SAMN4"],
-    ["GCA_5.1", "SAMN5"],
     ["GCA_7.1", "na"],
 ]
 
@@ -73,6 +73,7 @@ def test_ani_writes_accepted_matches_with_a_biosample(
         "SAMN3\tGCA_3.1\t2\tUnlisted species\t96.00",
     ]
     log_text = (tmp_path / "out" / "prepare_ani.log").read_text(encoding="utf-8")
+    assert "contaminated: 2 | rejected by query coverage: 1" in log_text
     assert "full accession: 3 | joined without version: 1 | not found: 1" in log_text
 
     manifest = MultiFileSnapshotManifest.load(tmp_path / "out" / "ani.yaml")
@@ -85,8 +86,9 @@ def test_ani_writes_accepted_matches_with_a_biosample(
 @pytest.mark.parametrize(
     ("filename", "old", "new", "message"),
     [
-        ("report.txt", "\tInconclusive", "", "report.txt:4: expected 6 columns, got 5"),
+        ("report.txt", "\tInconclusive", "", "report.txt:4: expected 9 columns, got 8"),
         ("report.txt", "96.00", "high", "report.txt:4: expected a percentage"),
+        ("report.txt", "50.00", "na", "report.txt:4: expected a percentage"),
         ("thresholds.txt", "97.5", "nan", "thresholds.txt:2: expected a percentage"),
         ("report.txt", "GCA_3.1", "GCA_9.1", "report.txt:4: duplicate"),
         ("summary.txt", "biosample", "sample", "summary.txt:2: missing required columns"),

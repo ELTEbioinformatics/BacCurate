@@ -24,12 +24,15 @@ log = logging.getLogger(__name__)
 DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/"
 DEFAULT_SNAPSHOT_ID_PREFIX = "ncbi-ani"
 DEFAULT_ANI_THRESHOLD = 96.0
+MIN_QUERY_COVERAGE = 50.0
 MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
 REPORT_COLUMNS = (
     "genbank-accession",
+    "excluded-from-refseq",
     "best-match-species-taxid",
     "best-match-species-name",
     "best-match-type-ANI",
+    "best-match-type-qcoverage",
     "best-match-status",
 )
 THRESHOLD_COLUMNS = ("species-taxid", "ani-threshold")
@@ -86,19 +89,33 @@ def _read_accepted_matches(report_path: Path, thresholds_path: Path) -> dict[str
         for location, (taxid, threshold) in _read_rows(thresholds_path, THRESHOLD_COLUMNS)
     }
     matches: dict[str, _Match] = {}
-    report_rows = 0
-    for location, (assembly, taxid, name, ani, status) in _read_rows(report_path, REPORT_COLUMNS):
+    report_rows = contaminated = low_query_coverage = 0
+    for location, row in _read_rows(report_path, REPORT_COLUMNS):
+        assembly, exclusions, taxid, name, ani, query_coverage, status = row
         report_rows += 1
         if ani == "na" or status == "low-coverage":
             continue
         if _parse_percent(ani, location) < thresholds.get(taxid, DEFAULT_ANI_THRESHOLD):
+            continue
+        if "contaminated" in exclusions.split("; "):
+            contaminated += 1
+            continue
+        if _parse_percent(query_coverage, location) < MIN_QUERY_COVERAGE:
+            low_query_coverage += 1
             continue
         if not taxid.isdecimal() or name.casefold() in MISSING_REPORT_VALUES:
             raise ValueError(f"{location}: accepted match without a species taxid and name")
         if assembly in matches:
             raise ValueError(f"{location}: duplicate genbank-accession {assembly}")
         matches[assembly] = _Match(taxid, name, ani)
-    log.info("report rows: %d | accepted matches: %d", report_rows, len(matches))
+    log.info(
+        "report rows: %d | rejected as contaminated: %d | rejected by query coverage: %d | "
+        "accepted matches: %d",
+        report_rows,
+        contaminated,
+        low_query_coverage,
+        len(matches),
+    )
     return matches
 
 
@@ -109,12 +126,15 @@ def _without_version(assembly: str) -> str:
 def _join_biosamples(
     matches: dict[str, _Match], assembly_summary_path: Path
 ) -> list[tuple[str, ...]]:
+    unversioned_matches = {_without_version(assembly) for assembly in matches}
     biosample_by_assembly: dict[str, str] = {}
     biosample_by_unversioned: dict[str, str] = {}
     for _, (assembly, biosample) in _read_rows(assembly_summary_path, ASSEMBLY_SUMMARY_COLUMNS):
         if assembly in matches:
             biosample_by_assembly[assembly] = biosample
-        biosample_by_unversioned[_without_version(assembly)] = biosample
+        unversioned = _without_version(assembly)
+        if unversioned in unversioned_matches:
+            biosample_by_unversioned[unversioned] = biosample
 
     rows: list[tuple[str, ...]] = []
     joined_without_version = not_found = without_biosample = 0
@@ -229,11 +249,9 @@ def prepare(
 def load_ani_species(
     path: Path, taxon_key_by_taxid: Mapping[int, str]
 ) -> tuple[dict[str, AniSpecies], int]:
-    """Return each BioSample's ANI species and the count with disagreeing assemblies.
+    """Return each BioSample's highest-ANI species and the count skipped for disagreeing assemblies.
 
     Assemblies agree when they map to one registered taxon or share one unlisted taxid.
-
-    The highest-ANI assembly's name and taxid are chosen.
     """
     species_by_accession: dict[str, AniSpecies] = {}
     interned_species: dict[AniSpecies, AniSpecies] = {}

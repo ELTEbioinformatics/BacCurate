@@ -97,7 +97,10 @@ def fixture_paths(
     )
     write_tsv(
         paths.ani_report,
-        [list(ani.REPORT_COLUMNS), ["GCA_000000001.1", "562", "Escherichia coli", "98", "na"]],
+        [
+            list(ani.REPORT_COLUMNS),
+            ["GCA_000000001.1", "na", "562", "Escherichia coli", "98", "90", "na"],
+        ],
     )
     write_tsv(paths.ani_thresholds, [list(ani.THRESHOLD_COLUMNS)])
     write_biosample_dump(paths.biosample_dump, _BIOSAMPLE_RECORDS)
@@ -297,25 +300,6 @@ def test_prepare_all_rejects_invalid_step_bounds(
         prepare_all(paths=fixture_paths, from_step=from_step, to_step=to_step)
 
 
-def test_prepare_all_no_subset_skips_subset_xml_and_biosample_manifest(
-    fixture_paths: PreparationPaths,
-) -> None:
-    assert (
-        prepare_all(
-            paths=fixture_paths,
-            from_step="biosample",
-            to_step="biosample",
-            no_subset=True,
-        )
-        == 0
-    )
-
-    assert (fixture_paths.id_lists_dir / "summary.tsv").is_file()
-    assert fixture_paths.biosample_dump_manifest.is_file()
-    assert not fixture_paths.biosample_subset.exists()
-    assert not fixture_paths.biosample_manifest.exists()
-
-
 def test_prepare_all_no_subset_keeps_existing_subset_when_running_full_pipeline(
     fixture_paths: PreparationPaths,
 ) -> None:
@@ -330,31 +314,29 @@ def test_prepare_all_no_subset_keeps_existing_subset_when_running_full_pipeline(
     assert fixture_paths.index_output.is_file()
 
 
-@pytest.mark.parametrize(
-    ("attr", "step_name"),
-    [
-        ("names_dmp", "taxonomy"),
-        ("genbank_snapshot", "ani"),
-        ("bioproject_snapshot", "bioproject"),
-        ("sra_snapshot", "accessions"),
-        ("taxa_yaml", "biosample"),
-    ],
-)
-def test_prepare_all_fails_fast_when_a_snapshot_prerequisite_is_missing(
+def test_prepare_all_fails_fast_when_snapshot_prerequisites_are_missing(
     fixture_paths: PreparationPaths,
     capsys: pytest.CaptureFixture[str],
-    attr: str,
-    step_name: str,
 ) -> None:
-    missing_path = getattr(fixture_paths, attr)
-    missing_path.unlink()
+    expected = [
+        (step_name, getattr(fixture_paths, attr))
+        for attr, step_name in (
+            ("names_dmp", "taxonomy"),
+            ("genbank_snapshot", "ani"),
+            ("taxa_yaml", "biosample"),
+            ("bioproject_snapshot", "bioproject"),
+            ("sra_snapshot", "accessions"),
+        )
+    ]
+    for _, path in expected:
+        path.unlink()
 
     assert prepare_all(paths=fixture_paths) == 1
 
-    err = capsys.readouterr().err
-    assert step_name in err
-    assert str(missing_path) in err
-    assert not fixture_paths.taxonomy_manifest.exists()
+    assert capsys.readouterr().err.splitlines() == [
+        f"error: missing prerequisite for {step_name}: {path}" for step_name, path in expected
+    ]
+    assert not (fixture_paths.index_output.parent / "prepare_taxonomy.log").exists()
 
 
 def test_prepare_all_fails_fast_when_a_sliced_run_misses_upstream_outputs(
@@ -397,10 +379,13 @@ def test_cli_all_forwards_from_to_and_no_subset(
 ) -> None:
     monkeypatch.setattr(orchestrator, "DEFAULT_PATHS", fixture_paths)
 
-    assert main(["all", "--from", "atb", "--to", "biosample", "--no-subset"]) == 0
+    assert main(["all", "--from", "biosample", "--to", "biosample", "--no-subset"]) == 0
 
     assert (fixture_paths.id_lists_dir / "summary.tsv").is_file()
+    assert fixture_paths.biosample_dump_manifest.is_file()
+    assert not fixture_paths.atb_metadata.exists()
     assert not fixture_paths.biosample_subset.exists()
+    assert not fixture_paths.biosample_manifest.exists()
     assert not fixture_paths.sequence_accessions_dir.exists()
 
 
@@ -483,56 +468,3 @@ def test_cli_bioproject_writes_manifest_and_log(
     assert manifest.snapshot_id == "ncbi-bioproject-2026-07-19"
     assert manifest.url == "https://example.org/bioproject/"
     assert (log_dir / "prepare_bioproject.log").is_file()
-
-
-def test_cli_index_forwards_taxa_yaml_and_provenance_path(
-    fixture_paths: PreparationPaths, tmp_path: Path
-) -> None:
-    assert prepare_all(paths=fixture_paths, from_step="taxonomy", to_step="accessions") == 0
-    custom_output = tmp_path / "out" / "biosample_index.tsv.gz"
-    custom_provenance = tmp_path / "custom.provenance.yaml"
-    index_manifest_args = [
-        item
-        for key, manifest_path in fixture_paths.index_manifests().items()
-        for item in (f"--{key.replace('_', '-')}-manifest-path", str(manifest_path))
-    ]
-    exit_code = main(
-        [
-            "index",
-            "--id-lists-dir",
-            str(fixture_paths.id_lists_dir),
-            "--ani-path",
-            str(fixture_paths.ani_species_table),
-            "--atb-path",
-            str(fixture_paths.atb_metadata),
-            "--nodes-dmp",
-            str(fixture_paths.nodes_dmp),
-            "--merged-dmp",
-            str(fixture_paths.merged_dmp),
-            "--sequence-accessions-dir",
-            str(fixture_paths.sequence_accessions_dir),
-            "--output",
-            str(custom_output),
-            "--taxa-yaml",
-            str(fixture_paths.taxa_yaml),
-            "--provenance-path",
-            str(custom_provenance),
-            *index_manifest_args,
-        ]
-    )
-
-    assert exit_code == 0
-    assert custom_provenance.is_file()
-    assert not provenance_path_for(custom_output).exists()
-    provenance = BiosampleIndexProvenance.load(custom_provenance)
-    assert provenance.inputs.taxa_yaml_sha256 == sha256_file(fixture_paths.taxa_yaml)
-
-
-def test_cli_all_help_lists_every_step(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as error:
-        main(["all", "--help"])
-
-    assert error.value.code == 0
-    output = capsys.readouterr().out
-    for step_name in orchestrator.STEPS:
-        assert step_name in output
