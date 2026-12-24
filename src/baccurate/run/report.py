@@ -25,11 +25,14 @@ from baccurate.extraction import (
     validate_taxon_values,
 )
 from baccurate.paths import (
+    DEFAULT_ANI_MANIFEST_PATH,
+    DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_SRA_MANIFEST_PATH,
+    DEFAULT_TAXONOMY_MANIFEST_PATH,
     REPO_ROOT,
 )
 from baccurate.provenance.extracted_metadata import (
@@ -37,7 +40,7 @@ from baccurate.provenance.extracted_metadata import (
     validate_extracted_metadata,
 )
 from baccurate.provenance.sha256 import sha256_file
-from baccurate.provenance.snapshot_manifest import SnapshotManifest
+from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.statistics import DatasetBuildProgress, DatasetBuildStatistics
 from baccurate.standardization.isolation_source_config import (
@@ -46,11 +49,16 @@ from baccurate.standardization.isolation_source_config import (
 from baccurate.targets import TARGET_SPECS, StandardizationTarget
 from baccurate.taxon_registry.registry import TaxonRegistry
 
-# Snapshot manifests of the three bulk reports (SRA, GenBank, RefSeq).
-SEQUENCE_ACCESSION_MANIFEST_PATHS: Mapping[str, Path] = {
-    "sra": DEFAULT_SRA_MANIFEST_PATH,
-    "genbank_assembly": DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    "refseq_assembly": DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
+# Snapshots that reach a run only through the prepared BioSample index.
+INDEX_SNAPSHOT_MANIFESTS: Mapping[
+    str, tuple[type[SnapshotManifest] | type[MultiFileSnapshotManifest], Path]
+] = {
+    "sra": (SnapshotManifest, DEFAULT_SRA_MANIFEST_PATH),
+    "genbank_assembly": (SnapshotManifest, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
+    "refseq_assembly": (SnapshotManifest, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
+    "ani": (MultiFileSnapshotManifest, DEFAULT_ANI_MANIFEST_PATH),
+    "atb": (SnapshotManifest, DEFAULT_ATB_MANIFEST_PATH),
+    "taxonomy": (MultiFileSnapshotManifest, DEFAULT_TAXONOMY_MANIFEST_PATH),
 }
 
 
@@ -166,7 +174,7 @@ class RunReport:
                 "path": str(outputs.prompt_snapshot),
                 "sha256": sha256_file(outputs.prompt_snapshot),
             }
-        self._update_provenance(_sequence_accession_provenance())
+        self._update_provenance(_index_snapshot_provenance())
         if context.isolation_source_provenance is not None:
             self._update_provenance(
                 {"isolation_source": _stable_json_value(context.isolation_source_provenance)}
@@ -497,11 +505,10 @@ def _extraction_document(
     return document
 
 
-def _sequence_accession_provenance() -> dict[str, object]:
-    """Build provenance entries for the SRA, GenBank, and RefSeq sequence-accession snapshots."""
+def _index_snapshot_provenance() -> dict[str, object]:
     provenance: dict[str, object] = {}
-    for name, path in SEQUENCE_ACCESSION_MANIFEST_PATHS.items():
-        manifest = SnapshotManifest.load(path)
+    for name, (manifest_type, path) in INDEX_SNAPSHOT_MANIFESTS.items():
+        manifest = manifest_type.load(path)
         provenance[name] = {
             "snapshot_id": manifest.snapshot_id,
             "metadata_reference_date": manifest.metadata_reference_date.isoformat(),

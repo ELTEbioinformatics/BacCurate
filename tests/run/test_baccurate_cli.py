@@ -310,6 +310,9 @@ def test_isolation_source_run_report_adds_loaded_config_provenance_to_snapshot_p
         "sra",
         "genbank_assembly",
         "refseq_assembly",
+        "ani",
+        "atb",
+        "taxonomy",
         "isolation_source",
     }
     assert run_report["provenance"]["isolation_source"] == expected

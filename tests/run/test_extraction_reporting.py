@@ -16,16 +16,16 @@ from baccurate.extraction import (
 )
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.report import (
-    SEQUENCE_ACCESSION_MANIFEST_PATHS,
+    INDEX_SNAPSHOT_MANIFESTS,
     RunContext,
     RunReport,
 )
 
 
-def _expected_sequence_accession_provenance() -> dict[str, dict[str, str]]:
+def _expected_index_snapshot_provenance() -> dict[str, dict[str, str]]:
     """Load expected snapshot provenance from raw YAML, bypassing the report code path."""
     expected = {}
-    for name, path in SEQUENCE_ACCESSION_MANIFEST_PATHS.items():
+    for name, (_, path) in INDEX_SNAPSHOT_MANIFESTS.items():
         manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
         expected[name] = {
             "snapshot_id": manifest["snapshot_id"],
@@ -137,7 +137,7 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
         "atb": no_matches | {"agree": 2, "unlisted_taxon": 1},
         "submitted": no_matches | {"not_checked": 4},
     }
-    assert document["provenance"] == _expected_sequence_accession_provenance() | {
+    assert document["provenance"] == _expected_index_snapshot_provenance() | {
         "biosample": {
             "snapshot_id": "biosample-test",
             "metadata_reference_date": "2026-07-19",
@@ -173,7 +173,7 @@ def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
     assert "dropped_unlisted_count" not in extraction
     assert extraction["extracted_record_count"] == 1
     assert extraction["taxon_source_match_counts"]["atb"]["agree"] == 1
-    assert document["provenance"] == _expected_sequence_accession_provenance() | {
+    assert document["provenance"] == _expected_index_snapshot_provenance() | {
         "biosample": {
             "snapshot_id": "fixture-biosample-2026-01-01",
             "metadata_reference_date": "2026-01-01",
