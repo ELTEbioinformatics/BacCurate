@@ -160,7 +160,10 @@ def _write_published_files(run_dir: Path) -> None:
     log.info("source %s", dataset)
 
     connection = duckdb.connect()
-    connection.read_csv(str(dataset), sep="\t", header=True, all_varchar=True).create_view("raw")
+    # DuckDB samples only the first rows, so it misses quoting that starts later.
+    connection.read_csv(
+        str(dataset), sep="\t", header=True, all_varchar=True, quotechar='"', escapechar='"'
+    ).create_view("raw")
     columns = connection.sql("SELECT * FROM raw LIMIT 0").columns
     projection = ", ".join(_column_expression(column) for column in columns)
     connection.execute(f"CREATE VIEW published AS SELECT {projection} FROM raw")
