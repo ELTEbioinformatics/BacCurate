@@ -6,4 +6,4 @@ snapshot_as_of: null
 derived_from: ncbi-biosample-2026-07-09
 file:
   name: biosamples.xml.gz
-  sha256: cf88ea61a287316f0d6d01a9518ebd1e0c42e257a4a3a722c0cf98ee023e1724
+  sha256: 607c9ab60be9f4ca0986ac3d7462fd1724b97b5f54fb5582ebbf24caedc2eab7
