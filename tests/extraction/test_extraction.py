@@ -979,7 +979,7 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
     registry = TaxonRegistry(
         schema_version=1,
         included_taxa={
-            "alpha": Taxon("alpha", "Alpha one", 101, "species", also_taxids=(200,)),
+            "alpha": Taxon("alpha", "Alpha one", 101, "species", also_taxids=(202,)),
             "beta": Taxon("beta", "Beta two", 201, "species"),
             "gamma_a": Taxon("gamma_a", "Gamma one", 301, "species"),
             "gamma_b": Taxon("gamma_b", "Gamma two", 401, "species"),
@@ -995,6 +995,7 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
             (101, 100, "species", "Alpha one"),
             (200, 2, "genus", "Beta"),
             (201, 200, "species", "Beta two"),
+            (202, 200, "species", "Beta three"),
             (300, 2, "genus", "GammaA"),
             (301, 300, "species", "Gamma one"),
             (400, 2, "genus", "GammaB"),

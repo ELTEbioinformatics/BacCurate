@@ -141,16 +141,19 @@ class RegisteredTaxonomy:
         self._lineage_cache: dict[int, _LineageSummary | None] = {}
         self._ancestors_by_taxon: dict[str, frozenset[int]] = {}
         self._genera_by_taxon: dict[str, frozenset[int]] = {}
-        self._taxon_key_by_taxid: dict[int, str | None] = {
-            self._resolve_taxid(taxid): taxon_key
-            for taxon_key, taxon in taxon_registry.included_taxa.items()
-            for taxid in taxon.taxids
-        }
+        self._taxon_key_by_taxid: dict[int, str | None] = {}
+        for taxon_key, taxon in taxon_registry.included_taxa.items():
+            for seed_taxid in taxon.taxids:
+                taxid = self._resolve_taxid(seed_taxid)
+                self._reject_overlap(taxid, taxid, taxon_key)
+                self._taxon_key_by_taxid[taxid] = taxon_key
         for taxon_key, taxon in taxon_registry.included_taxa.items():
             ancestors: set[int] = set()
             genera: set[int] = set()
             for seed_taxid in taxon.taxids:
-                for node_id in self._walk_to_root(self._resolve_taxid(seed_taxid)):
+                taxid = self._resolve_taxid(seed_taxid)
+                for node_id in self._walk_to_root(taxid):
+                    self._reject_overlap(taxid, node_id, taxon_key)
                     ancestors.add(node_id)
                     if self._nodes[node_id][1] == "genus":
                         genera.add(node_id)
@@ -191,6 +194,11 @@ class RegisteredTaxonomy:
                 None,
             )
         return self._taxon_key_by_taxid[taxid]
+
+    def _reject_overlap(self, taxid: int, ancestor: int, taxon_key: str) -> None:
+        owner = self._taxon_key_by_taxid.get(ancestor, taxon_key)
+        if owner != taxon_key:
+            raise ValueError(f"taxid {taxid} is in the subtrees of both {owner} and {taxon_key}")
 
     def _resolve_taxid(self, taxid: int) -> int:
         seen: set[int] = set()
