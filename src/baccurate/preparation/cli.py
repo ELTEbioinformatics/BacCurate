@@ -18,6 +18,7 @@ from baccurate.preparation import (
     sequence_accessions,
     taxonomy,
 )
+from baccurate.preparation.scope import ScopeInputs
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -306,10 +307,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--id-lists-dir", type=Path, default=defaults.id_lists_dir, help="per-taxon-key ID lists"
     )
     index_parser.add_argument(
-        "--ani-path", type=Path, default=defaults.ani_species_table, help="ANI species table"
+        "--ani", type=Path, default=defaults.ani_species_table, help="ANI species table"
     )
     index_parser.add_argument(
-        "--atb-path", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
+        "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
     index_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
     index_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
@@ -369,14 +370,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.step == "index":
         return biosample_index.prepare(
             id_lists_dir=args.id_lists_dir,
-            ani_path=args.ani_path,
-            atb_path=args.atb_path,
-            nodes_dmp=args.nodes_dmp,
-            merged_dmp=args.merged_dmp,
+            scope_inputs=ScopeInputs(
+                ani_path=args.ani,
+                atb_path=args.atb,
+                nodes_dmp=args.nodes_dmp,
+                merged_dmp=args.merged_dmp,
+                taxa_yaml_path=args.taxa_yaml,
+            ),
             sequence_accessions_dir=args.sequence_accessions_dir,
             output_path=args.output,
             manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in index_manifests},
-            taxa_yaml_path=args.taxa_yaml,
             provenance_path=args.provenance_path,
         )
     if args.step == "accessions":
@@ -384,10 +387,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},
             manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in args.reports},
             id_lists_dir=args.id_lists_dir,
-            ani_path=args.ani,
-            atb_path=args.atb,
-            nodes_dmp=args.nodes_dmp,
-            merged_dmp=args.merged_dmp,
+            scope_inputs=ScopeInputs(
+                ani_path=args.ani,
+                atb_path=args.atb,
+                nodes_dmp=args.nodes_dmp,
+                merged_dmp=args.merged_dmp,
+            ),
             output_dir=args.output_dir,
         )
     if args.step == "bioproject":
@@ -410,10 +415,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.step == "biosample":
         return biosample.prepare(
             dump_path=args.dump,
-            ani_path=args.ani,
-            atb_path=args.atb,
-            nodes_dmp=args.nodes_dmp,
-            merged_dmp=args.merged_dmp,
+            scope_inputs=ScopeInputs(
+                ani_path=args.ani,
+                atb_path=args.atb,
+                nodes_dmp=args.nodes_dmp,
+                merged_dmp=args.merged_dmp,
+            ),
             id_lists_dir=args.id_lists_dir,
             subset_path=None if args.no_subset else args.subset,
             manifest_path=args.manifest_path,

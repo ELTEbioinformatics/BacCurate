@@ -15,12 +15,11 @@ from lxml import etree
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.paths import TAXA_YAML
-from baccurate.preparation.scope import build_closure, load_scope
+from baccurate.preparation.prerequisites import require_files
+from baccurate.preparation.scope import ScopeInputs, build_closure, load_scope
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
 log = logging.getLogger(__name__)
 
@@ -143,35 +142,35 @@ def _write_summary(
 def build(
     *,
     dump_path: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     id_lists_dir: Path,
     subset_path: Path | None,
     manifest_path: Path,
     dump_manifest_path: Path,
-    retrieved_on: date,
-    taxon_registry: TaxonRegistry,
+    retrieved_on: date | None,
 ) -> None:
-    """Build ID lists, manifests, and optional subset atomically (all or nothing)."""
+    """Build ID lists, manifests, and optional subset.
+
+    Defaults retrieved_on to the dump's UTC mtime date.
+    """
     if subset_path is not None and subset_path.suffix != ".gz":
         raise ValueError(f"{subset_path}: subset path must end with .gz")
+    genome_result_paths = (
+        () if subset_path is None else (scope_inputs.ani_path, scope_inputs.atb_path)
+    )
+    require_files(dump_path, scope_inputs.nodes_dmp, *genome_result_paths)
+    retrieved_on = retrieved_on or datetime.fromtimestamp(dump_path.stat().st_mtime, UTC).date()
     log.info("dump: %s (%d bytes)", dump_path, dump_path.stat().st_size)
     taxids_of = {
-        key: " ".join(map(str, taxon.taxids)) for key, taxon in taxon_registry.included_taxa.items()
+        key: " ".join(map(str, taxon.taxids))
+        for key, taxon in scope_inputs.taxon_registry.included_taxa.items()
     }
-    closure = build_closure(nodes_dmp, merged_dmp, taxon_registry, log)
+    closure = build_closure(scope_inputs, log).taxon_key_by_taxid
 
     genome_result_scope: set[str] = set()
     if subset_path is not None:
         genome_result_scope = load_scope(
-            None,
-            ani_path=ani_path,
-            atb_path=atb_path,
-            closure=closure,
-            taxon_registry=taxon_registry,
-            log=log,
+            None, scope_inputs=scope_inputs, closure=closure, log=log
         ).accessions
 
     with staged_outputs() as stage:
@@ -213,39 +212,27 @@ def build(
 def prepare(
     *,
     dump_path: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     id_lists_dir: Path,
     subset_path: Path | None,
     manifest_path: Path,
     dump_manifest_path: Path,
     log_dir: Path | None = None,
     retrieved_on: date | None = None,
-    taxa_yaml_path: Path = TAXA_YAML,
 ) -> int:
-    """Run build with a log beside id_lists_dir and return the exit status.
-
-    retrieved_on defaults to the UTC date of the dump's modification time.
-    """
+    """Run build with a log beside id_lists_dir and return the exit status."""
     log_dir = log_dir or id_lists_dir.parent
     log_dir.mkdir(parents=True, exist_ok=True)
     with script_logging(log, log_dir / "prepare_biosample.log"):
         try:
             build(
                 dump_path=dump_path,
-                ani_path=ani_path,
-                atb_path=atb_path,
-                nodes_dmp=nodes_dmp,
-                merged_dmp=merged_dmp,
+                scope_inputs=scope_inputs,
                 id_lists_dir=id_lists_dir,
                 subset_path=subset_path,
                 manifest_path=manifest_path,
                 dump_manifest_path=dump_manifest_path,
-                retrieved_on=retrieved_on
-                or datetime.fromtimestamp(dump_path.stat().st_mtime, UTC).date(),
-                taxon_registry=load_taxon_registry(taxa_yaml_path),
+                retrieved_on=retrieved_on,
             )
         except (OSError, ValueError, EOFError, zlib.error, etree.XMLSyntaxError) as error:
             log.error("build failed: %s", error)

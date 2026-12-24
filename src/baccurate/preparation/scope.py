@@ -5,23 +5,49 @@ from __future__ import annotations
 import logging
 from collections import defaultdict, deque
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
 import pandas as pd
 
+from baccurate.paths import TAXA_YAML
 from baccurate.preparation.ani import AniSpecies, load_ani_species
 from baccurate.preparation.atb import AtbEntry, load_atb_index_data
 from baccurate.provenance.sha256 import sha256_file
-from baccurate.taxon_registry.registry import TaxonRegistry
+from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
+
+
+@dataclass(frozen=True)
+class ScopeInputs:
+    """Input files that decide which BioSamples are in scope."""
+
+    ani_path: Path
+    atb_path: Path
+    nodes_dmp: Path
+    merged_dmp: Path
+    taxa_yaml_path: Path = TAXA_YAML
+
+    @cached_property
+    def taxon_registry(self) -> TaxonRegistry:
+        return load_taxon_registry(self.taxa_yaml_path)
+
+
+class TaxonClosure(NamedTuple):
+    """In-scope taxid-to-taxon-key map and taxonomy dump SHA-256 digests."""
+
+    taxon_key_by_taxid: dict[int, str]
+    sha256_by_path: dict[Path, str]
 
 
 class BiosampleScope(NamedTuple):
-    """In-scope BioSample accessions and the genome results known for them."""
+    """In-scope BioSample accessions, their ANI/ATB results, and those files' SHA-256 digests."""
 
     accessions: set[str]
     ani_by_accession: dict[str, AniSpecies]
     atb_by_accession: dict[str, AtbEntry]
+    sha256_by_path: dict[Path, str]
 
 
 def find_id_lists(
@@ -52,6 +78,12 @@ def find_id_lists(
     return {taxon_key: path for taxon_key, path in paths.items() if path.exists()}
 
 
+def _hash_input(path: Path, log: logging.Logger) -> str:
+    digest = sha256_file(path)
+    log.info("input: %s | sha256: %s", path, digest)
+    return digest
+
+
 def _read_dmp_pairs(path: Path) -> list[tuple[int, int]]:
     pairs: list[tuple[int, int]] = []
     with path.open("r", encoding="utf-8") as stream:
@@ -66,19 +98,25 @@ def _read_dmp_pairs(path: Path) -> list[tuple[int, int]]:
     return pairs
 
 
-def build_closure(
-    nodes_dmp: Path, merged_dmp: Path, taxon_registry: TaxonRegistry, log: logging.Logger
-) -> dict[int, str]:
+def build_closure(scope_inputs: ScopeInputs, log: logging.Logger) -> TaxonClosure:
     """Map each registered taxon's taxid subtrees and merged retired taxids to its taxon key."""
-    log.info("input: %s | sha256: %s", nodes_dmp, sha256_file(nodes_dmp))
+    nodes_dmp, merged_dmp = scope_inputs.nodes_dmp, scope_inputs.merged_dmp
+    sha256_by_path = {nodes_dmp: _hash_input(nodes_dmp, log)}
     children: dict[int, list[int]] = defaultdict(list)
     for taxid, parent in _read_dmp_pairs(nodes_dmp):
         if taxid != parent:
             children[parent].append(taxid)
 
+    merged: dict[int, int] = {}
+    if merged_dmp.exists():
+        sha256_by_path[merged_dmp] = _hash_input(merged_dmp, log)
+        merged = dict(_read_dmp_pairs(merged_dmp))
+    else:
+        log.warning("merged.dmp not found at %s. Retired taxids won't resolve", merged_dmp)
+
     closure: dict[int, str] = {}
-    for taxon_key, taxon in taxon_registry.included_taxa.items():
-        queue = deque(taxon.taxids)
+    for taxon_key, taxon in scope_inputs.taxon_registry.included_taxa.items():
+        queue = deque(merged.get(taxid, taxid) for taxid in taxon.taxids)
         while queue:
             taxid = queue.popleft()
             previous = closure.get(taxid)
@@ -92,29 +130,19 @@ def build_closure(
             queue.extend(children.get(taxid, ()))
     del children
 
-    if merged_dmp.exists():
-        log.info("input: %s | sha256: %s", merged_dmp, sha256_file(merged_dmp))
-        added = 0
-        for old, new in _read_dmp_pairs(merged_dmp):
-            taxon_key = closure.get(new)
-            if taxon_key is not None and old not in closure:
-                closure[old] = taxon_key
-                added += 1
-        log.info("merged.dmp: mapped %d retired taxid(s) into scope", added)
-    else:
-        log.warning("merged.dmp not found at %s. Retired taxids won't resolve", merged_dmp)
+    retired = {old: closure[new] for old, new in merged.items() if new in closure}
+    closure |= retired
+    log.info("merged.dmp: mapped %d retired taxid(s) into scope", len(retired))
 
     log.info("closure: %d taxids across %d taxon keys", len(closure), len(set(closure.values())))
-    return closure
+    return TaxonClosure(closure, sha256_by_path)
 
 
 def load_scope(
     biosample_taxon_accessions: set[str] | None,
     *,
-    ani_path: Path,
-    atb_path: Path,
+    scope_inputs: ScopeInputs,
     closure: Mapping[int, str],
-    taxon_registry: TaxonRegistry,
     log: logging.Logger,
 ) -> BiosampleScope:
     """Return BioSamples with a registered BioSample taxon, ANI species, or ATB species call.
@@ -123,9 +151,10 @@ def load_scope(
     results only.
     """
     taxon_accessions = biosample_taxon_accessions or set()
-    for path in (ani_path, atb_path):
-        log.info("input: %s | sha256: %s", path, sha256_file(path))
-    ani_by_accession, disagreeing = load_ani_species(ani_path, closure)
+    sha256_by_path = {
+        path: _hash_input(path, log) for path in (scope_inputs.ani_path, scope_inputs.atb_path)
+    }
+    ani_by_accession, disagreeing = load_ani_species(scope_inputs.ani_path, closure)
     registered_ani = {
         accession for accession, species in ani_by_accession.items() if species.taxid in closure
     }
@@ -136,7 +165,7 @@ def load_scope(
         disagreeing,
     )
     registered_atb, atb_by_accession = load_atb_index_data(
-        atb_path, taxon_registry, taxon_accessions | registered_ani
+        scope_inputs.atb_path, scope_inputs.taxon_registry, taxon_accessions | registered_ani
     )
     log.info("registered ATB species calls: %d BioSamples", len(registered_atb))
     accessions = taxon_accessions | registered_ani | registered_atb
@@ -157,4 +186,5 @@ def load_scope(
             if accession in accessions
         },
         atb_by_accession,
+        sha256_by_path,
     )

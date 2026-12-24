@@ -6,19 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from baccurate.preparation import biosample, biosample_index
-from baccurate.taxon_registry.registry import TaxonRegistry
-
-
-@pytest.fixture
-def fixture_registry(
-    monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
-) -> None:
-    for module in (biosample, biosample_index):
-        monkeypatch.setattr(
-            module, "load_taxon_registry", lambda _path=None: fixture_taxon_registry
-        )
-
 
 @pytest.fixture
 def write_tsv() -> Callable[[Path, list[list[str]]], Path]:

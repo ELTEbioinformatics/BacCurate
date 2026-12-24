@@ -45,6 +45,7 @@ from baccurate.preparation import (
     sequence_accessions,
     taxonomy,
 )
+from baccurate.preparation.scope import ScopeInputs
 from baccurate.provenance.biosample_index import provenance_path_for
 
 STEPS: tuple[str, ...] = (
@@ -115,6 +116,15 @@ class PreparationPaths:
             "atb": self.atb_manifest,
             "ani": self.ani_manifest,
         }
+
+    def scope_inputs(self) -> ScopeInputs:
+        return ScopeInputs(
+            ani_path=self.ani_species_table,
+            atb_path=self.atb_metadata,
+            nodes_dmp=self.nodes_dmp,
+            merged_dmp=self.merged_dmp,
+            taxa_yaml_path=self.taxa_yaml,
+        )
 
 
 DEFAULT_PATHS = PreparationPaths()
@@ -192,16 +202,12 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
             produced_paths=tuple(biosample_produced),
             run=lambda: biosample.prepare(
                 dump_path=paths.biosample_dump,
-                ani_path=paths.ani_species_table,
-                atb_path=paths.atb_metadata,
-                nodes_dmp=paths.nodes_dmp,
-                merged_dmp=paths.merged_dmp,
+                scope_inputs=paths.scope_inputs(),
                 id_lists_dir=paths.id_lists_dir,
                 subset_path=None if no_subset else paths.biosample_subset,
                 manifest_path=paths.biosample_manifest,
                 dump_manifest_path=paths.biosample_dump_manifest,
                 log_dir=log_dir,
-                taxa_yaml_path=paths.taxa_yaml,
             ),
         ),
         "bioproject": _Step(
@@ -227,13 +233,9 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 snapshot_paths=bulk_snapshots,
                 manifest_paths=bulk_manifests,
                 id_lists_dir=paths.id_lists_dir,
-                ani_path=paths.ani_species_table,
-                atb_path=paths.atb_metadata,
-                nodes_dmp=paths.nodes_dmp,
-                merged_dmp=paths.merged_dmp,
+                scope_inputs=paths.scope_inputs(),
                 output_dir=paths.sequence_accessions_dir,
                 log_dir=log_dir,
-                taxa_yaml_path=paths.taxa_yaml,
             ),
         ),
         "index": _Step(
@@ -249,14 +251,10 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
             produced_paths=(paths.index_output, index_provenance),
             run=lambda: biosample_index.prepare(
                 id_lists_dir=paths.id_lists_dir,
-                ani_path=paths.ani_species_table,
-                atb_path=paths.atb_metadata,
-                nodes_dmp=paths.nodes_dmp,
-                merged_dmp=paths.merged_dmp,
+                scope_inputs=paths.scope_inputs(),
                 sequence_accessions_dir=paths.sequence_accessions_dir,
                 output_path=paths.index_output,
                 manifest_paths=index_manifests,
-                taxa_yaml_path=paths.taxa_yaml,
                 provenance_path=index_provenance,
                 log_dir=log_dir,
             ),

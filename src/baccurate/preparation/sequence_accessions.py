@@ -14,14 +14,12 @@ from pathlib import Path
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
 from baccurate.extraction.bioproject import well_formed_bioproject_accession
-from baccurate.paths import TAXA_YAML
 from baccurate.preparation.ani import MISSING_REPORT_VALUES
 from baccurate.preparation.prerequisites import require_files
-from baccurate.preparation.scope import build_closure, find_id_lists, load_scope
+from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
 log = logging.getLogger(__name__)
 
@@ -260,26 +258,16 @@ def _log_result(report: _BulkReport, snapshot_path: Path, result: _FilterResult)
         )
 
 
-def _load_biosample_scope(
-    *,
-    id_lists_dir: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
-    taxon_registry: TaxonRegistry,
-) -> set[str]:
+def _load_biosample_scope(id_lists_dir: Path, scope_inputs: ScopeInputs) -> set[str]:
     if not id_lists_dir.is_dir():
         raise FileNotFoundError(f"required input directory not found: {id_lists_dir}")
-    taxon_key_tsv_paths = find_id_lists(id_lists_dir, taxon_registry, log).values()
+    taxon_key_tsv_paths = find_id_lists(id_lists_dir, scope_inputs.taxon_registry, log).values()
     for tsv_path in taxon_key_tsv_paths:
         log.info("taxon-key TSV: %s | sha256: %s", tsv_path, sha256_file(tsv_path))
     return load_scope(
         _load_taxon_key_biosample_accessions(taxon_key_tsv_paths),
-        ani_path=ani_path,
-        atb_path=atb_path,
-        closure=build_closure(nodes_dmp, merged_dmp, taxon_registry, log),
-        taxon_registry=taxon_registry,
+        scope_inputs=scope_inputs,
+        closure=build_closure(scope_inputs, log).taxon_key_by_taxid,
         log=log,
     ).accessions
 
@@ -326,26 +314,20 @@ def build(
     snapshot_paths: Mapping[str, Path],
     manifest_paths: Mapping[str, Path],
     id_lists_dir: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     output_dir: Path,
-    taxon_registry: TaxonRegistry,
 ) -> None:
     """Write the intermediates and snapshot manifest of each report in snapshot_paths.
 
     retrieved_on is each snapshot's UTC mtime date.
     """
-    require_files(ani_path, atb_path, nodes_dmp, *snapshot_paths.values())
-    biosample_accessions = _load_biosample_scope(
-        id_lists_dir=id_lists_dir,
-        ani_path=ani_path,
-        atb_path=atb_path,
-        nodes_dmp=nodes_dmp,
-        merged_dmp=merged_dmp,
-        taxon_registry=taxon_registry,
+    require_files(
+        scope_inputs.ani_path,
+        scope_inputs.atb_path,
+        scope_inputs.nodes_dmp,
+        *snapshot_paths.values(),
     )
+    biosample_accessions = _load_biosample_scope(id_lists_dir, scope_inputs)
     for key, snapshot_path in snapshot_paths.items():
         _write_report_outputs(
             BULK_REPORTS[key], snapshot_path, manifest_paths[key], output_dir, biosample_accessions
@@ -357,13 +339,9 @@ def prepare(
     snapshot_paths: Mapping[str, Path],
     manifest_paths: Mapping[str, Path],
     id_lists_dir: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     output_dir: Path,
     log_dir: Path | None = None,
-    taxa_yaml_path: Path = TAXA_YAML,
 ) -> int:
     """Run build with a log beside output_dir and return the exit status."""
     log_dir = log_dir or output_dir.parent
@@ -374,12 +352,8 @@ def prepare(
                 snapshot_paths=snapshot_paths,
                 manifest_paths=manifest_paths,
                 id_lists_dir=id_lists_dir,
-                ani_path=ani_path,
-                atb_path=atb_path,
-                nodes_dmp=nodes_dmp,
-                merged_dmp=merged_dmp,
+                scope_inputs=scope_inputs,
                 output_dir=output_dir,
-                taxon_registry=load_taxon_registry(taxa_yaml_path),
             )
         except (OSError, ValueError) as error:
             log.error("build failed: %s", error)

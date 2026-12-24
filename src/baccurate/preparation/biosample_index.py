@@ -11,8 +11,8 @@ import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.paths import TAXA_YAML
-from baccurate.preparation.scope import build_closure, find_id_lists, load_scope
+from baccurate.preparation.prerequisites import require_files
+from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.biosample_index import (
     BiosampleIndexInputs,
@@ -24,7 +24,6 @@ from baccurate.provenance.biosample_index import (
 )
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
-from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 from baccurate.taxon_registry.species_label_matching import NA
 
 log = logging.getLogger(__name__)
@@ -172,22 +171,28 @@ def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, Mani
 def build(
     *,
     id_lists_dir: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     sequence_accessions_dir: Path,
     output_path: Path,
     manifest_paths: dict[str, Path],
-    taxon_registry: TaxonRegistry,
-    taxa_yaml_path: Path = TAXA_YAML,
     provenance_path: Path | None = None,
 ) -> None:
     """Write the index (gzipped if .gz); manifest_paths is keyed by MANIFEST_LABELS."""
     log.info("run date: %s", date.today().isoformat())
     log.info("id_lists dir:  %s", id_lists_dir)
-    taxa_yaml_sha256 = sha256_file(taxa_yaml_path)
-    log.info("taxa.yaml: %s | sha256: %s", taxa_yaml_path, taxa_yaml_sha256)
+    summary_path = id_lists_dir / "summary.tsv"
+    require_files(
+        scope_inputs.taxa_yaml_path,
+        scope_inputs.ani_path,
+        scope_inputs.atb_path,
+        scope_inputs.nodes_dmp,
+        summary_path,
+        *manifest_paths.values(),
+        *(sequence_accessions_dir / filename for filename, _ in SEQUENCE_ACCESSION_INTERMEDIATES),
+    )
+    taxon_registry = scope_inputs.taxon_registry
+    taxa_yaml_sha256 = sha256_file(scope_inputs.taxa_yaml_path)
+    log.info("taxa.yaml: %s | sha256: %s", scope_inputs.taxa_yaml_path, taxa_yaml_sha256)
     manifest_records = _load_and_check_manifests(manifest_paths)
 
     loaded = {
@@ -197,19 +202,14 @@ def build(
     sequence_accessions_by_column = {column: series for column, (series, _) in loaded.items()}
     sequence_accession_digests = tuple(digest for _, digest in loaded.values())
 
-    summary_path = id_lists_dir / "summary.tsv"
     summary_sha256 = sha256_file(summary_path)
     log.info("id_lists summary: %s | sha256: %s", summary_path, summary_sha256)
     tax, id_list_digests = load_taxonomy_branch(find_id_lists(id_lists_dir, taxon_registry, log))
     tax_acc = set(tax["accession"])
 
-    accessions, ani_by_acc, atb_by_acc = load_scope(
-        tax_acc,
-        ani_path=ani_path,
-        atb_path=atb_path,
-        closure=build_closure(nodes_dmp, merged_dmp, taxon_registry, log),
-        taxon_registry=taxon_registry,
-        log=log,
+    closure, taxonomy_sha256_by_path = build_closure(scope_inputs, log)
+    accessions, ani_by_acc, atb_by_acc, genome_result_sha256_by_path = load_scope(
+        tax_acc, scope_inputs=scope_inputs, closure=closure, log=log
     )
     scope = sorted(accessions)
     if not scope:
@@ -271,12 +271,17 @@ def build(
             manifests=manifest_records,
             inputs=BiosampleIndexInputs(
                 taxa_yaml_sha256=taxa_yaml_sha256,
-                atb_metadata=FileDigest(name=atb_path.name, sha256=sha256_file(atb_path)),
-                ani_species_table=FileDigest(name=ani_path.name, sha256=sha256_file(ani_path)),
+                atb_metadata=FileDigest(
+                    name=scope_inputs.atb_path.name,
+                    sha256=genome_result_sha256_by_path[scope_inputs.atb_path],
+                ),
+                ani_species_table=FileDigest(
+                    name=scope_inputs.ani_path.name,
+                    sha256=genome_result_sha256_by_path[scope_inputs.ani_path],
+                ),
                 taxonomy_dumps=tuple(
-                    FileDigest(name=path.name, sha256=sha256_file(path))
-                    for path in (nodes_dmp, merged_dmp)
-                    if path.exists()
+                    FileDigest(name=path.name, sha256=sha256)
+                    for path, sha256 in taxonomy_sha256_by_path.items()
                 ),
                 id_lists_summary=FileDigest(name="id_lists/summary.tsv", sha256=summary_sha256),
                 id_lists=id_list_digests,
@@ -292,14 +297,10 @@ def build(
 def prepare(
     *,
     id_lists_dir: Path,
-    ani_path: Path,
-    atb_path: Path,
-    nodes_dmp: Path,
-    merged_dmp: Path,
+    scope_inputs: ScopeInputs,
     sequence_accessions_dir: Path,
     output_path: Path,
     manifest_paths: dict[str, Path],
-    taxa_yaml_path: Path = TAXA_YAML,
     provenance_path: Path | None = None,
     log_dir: Path | None = None,
 ) -> int:
@@ -310,15 +311,10 @@ def prepare(
         try:
             build(
                 id_lists_dir=id_lists_dir,
-                ani_path=ani_path,
-                atb_path=atb_path,
-                nodes_dmp=nodes_dmp,
-                merged_dmp=merged_dmp,
+                scope_inputs=scope_inputs,
                 sequence_accessions_dir=sequence_accessions_dir,
                 output_path=output_path,
                 manifest_paths=manifest_paths,
-                taxon_registry=load_taxon_registry(taxa_yaml_path),
-                taxa_yaml_path=taxa_yaml_path,
                 provenance_path=provenance_path,
             )
         except (OSError, ValueError, EOFError, zlib.error) as error:
