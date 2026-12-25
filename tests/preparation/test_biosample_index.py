@@ -16,7 +16,6 @@ from baccurate.preparation import ani, biosample_index
 from baccurate.preparation.cli import main
 from baccurate.preparation.scope import ScopeInputs
 from baccurate.provenance.biosample_index import (
-    MANIFEST_ROLES,
     BiosampleIndexInputs,
     BiosampleIndexOutput,
     BiosampleIndexProvenance,
@@ -29,6 +28,7 @@ from baccurate.provenance.snapshot_manifest import (
     SnapshotFile,
     SnapshotManifest,
 )
+from baccurate.snapshots import INDEX_MANIFEST_KEYS, SNAPSHOTS
 from baccurate.taxon_registry.registry import load_taxon_registry
 from tests.conftest import create_taxonomy_dumps
 
@@ -127,7 +127,7 @@ def setup_inputs(
             file = SnapshotFile(name=f"{role}.dat", sha256="0" * 64)
             manifest = (
                 MultiFileSnapshotManifest(**fields, files=(file,))
-                if role in biosample_index.MULTI_FILE_MANIFESTS
+                if SNAPSHOTS[role].is_multi_file
                 else SnapshotManifest(
                     **fields,
                     file=file,
@@ -327,7 +327,9 @@ def test_cli_logs_input_digests_and_writes_portable_provenance(
     log_text = (tmp_path / "out" / "prepare_index.log").read_text(encoding="utf-8")
     logged = [provenance.inputs.id_lists_summary, *provenance.inputs.id_lists]
     assert all(file.sha256 in log_text for file in logged)
-    assert all(provenance.manifests[role].manifest_sha256 in log_text for role in MANIFEST_ROLES)
+    assert all(
+        provenance.manifests[role].manifest_sha256 in log_text for role in INDEX_MANIFEST_KEYS
+    )
 
 
 def test_cli_hashes_each_scope_input_once(

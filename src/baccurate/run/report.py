@@ -15,6 +15,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
+from baccurate import snapshots
 from baccurate.adapters.llm.diagnostics import LLMObservability
 from baccurate.extraction.extract import ExtractionReport
 from baccurate.extraction.taxon_assignment import (
@@ -25,14 +26,7 @@ from baccurate.extraction.taxon_assignment import (
 )
 from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.paths import (
-    DEFAULT_ANI_MANIFEST_PATH,
-    DEFAULT_ATB_MANIFEST_PATH,
-    DEFAULT_BIOPROJECT_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_SRA_MANIFEST_PATH,
-    DEFAULT_TAXONOMY_MANIFEST_PATH,
     REPO_ROOT,
 )
 from baccurate.provenance.extracted_metadata import (
@@ -43,6 +37,7 @@ from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.statistics import DatasetBuildProgress, DatasetBuildStatistics
+from baccurate.snapshots import RUN_REPORT_INDEX_SNAPSHOTS
 from baccurate.standardization.isolation_source_config import (
     IsolationSourceProvenance,
 )
@@ -53,12 +48,12 @@ from baccurate.taxon_registry.registry import TaxonRegistry
 INDEX_SNAPSHOT_MANIFESTS: Mapping[
     str, tuple[type[SnapshotManifest] | type[MultiFileSnapshotManifest], Path]
 ] = {
-    "sra": (SnapshotManifest, DEFAULT_SRA_MANIFEST_PATH),
-    "genbank_assembly": (SnapshotManifest, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
-    "refseq_assembly": (SnapshotManifest, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
-    "ani": (MultiFileSnapshotManifest, DEFAULT_ANI_MANIFEST_PATH),
-    "atb": (SnapshotManifest, DEFAULT_ATB_MANIFEST_PATH),
-    "taxonomy": (MultiFileSnapshotManifest, DEFAULT_TAXONOMY_MANIFEST_PATH),
+    spec.run_report_key: (
+        MultiFileSnapshotManifest if spec.is_multi_file else SnapshotManifest,
+        spec.manifest_path(),
+    )
+    for spec in RUN_REPORT_INDEX_SNAPSHOTS
+    if spec.run_report_key is not None
 }
 
 
@@ -235,11 +230,13 @@ class RunReport:
         extracted_metadata_path: Path,
         biosample_manifest_path: Path,
         bioproject_input_path: Path = DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-        bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        bioproject_manifest_path: Path | None = None,
     ) -> None:
         """Record what is known before extraction starts."""
         biosample_manifest = SnapshotManifest.load(biosample_manifest_path)
-        bioproject_manifest = SnapshotManifest.load(bioproject_manifest_path)
+        bioproject_manifest = SnapshotManifest.load(
+            bioproject_manifest_path or snapshots.manifest_path("bioproject")
+        )
         self._record_provenance(biosample_manifest, bioproject_manifest)
         self._document["extraction"] = _extraction_document(
             mode="performed",
@@ -256,13 +253,13 @@ class RunReport:
         extracted_metadata_path: Path,
         taxon_registry: TaxonRegistry,
         biosample_manifest_path: Path,
-        bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        bioproject_manifest_path: Path | None = None,
     ) -> None:
         """Record what can be verified about a reused extracted TSV."""
         snapshot_pair = validate_extracted_metadata(
             extracted_metadata_path,
             biosample_manifest_path,
-            bioproject_manifest_path,
+            bioproject_manifest_path or snapshots.manifest_path("bioproject"),
         )
         taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
         with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:

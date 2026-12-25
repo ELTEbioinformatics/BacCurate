@@ -10,12 +10,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from baccurate import snapshots
 from baccurate.preparation import ani, biosample_index, orchestrator
 from baccurate.preparation.cli import main
-from baccurate.preparation.orchestrator import PreparationPaths, prepare_all
+from baccurate.preparation.orchestrator import prepare_all
 from baccurate.provenance.biosample_index import BiosampleIndexProvenance, provenance_path_for
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
+from baccurate.snapshots import PreparationPaths
 
 if TYPE_CHECKING:
     from tests.conftest import StandardizationFixtureResources
@@ -52,42 +54,18 @@ def fixture_paths(
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> PreparationPaths:
-    raw = tmp_path / "raw"
-    manifests = tmp_path / "manifests"
-    taxonomy = tmp_path / "taxonomy"
     taxa_yaml = tmp_path / "taxa.yaml"
     shutil.copyfile(standardization_fixture_resources.taxon_registry, taxa_yaml)
     paths = PreparationPaths(
-        atb_snapshot=raw / "atb_2025-05" / "species_calls.tsv.gz",
-        atb_metadata=raw / "atb_2025-05.tsv.gz",
-        atb_manifest=manifests / "atb.yaml",
-        ani_report=raw / "ani" / "ANI_report_prokaryotes.txt",
-        ani_thresholds=raw / "ani" / "prokaryote_ANI_species_specific_threshold.txt",
-        ani_species_table=raw / "ani.tsv.gz",
-        ani_manifest=manifests / "ncbi_ani.yaml",
-        biosample_dump=raw / "biosample_set.xml.gz",
-        biosample_subset=raw / "biosamples.xml.gz",
-        biosample_manifest=manifests / "biosample.yaml",
-        biosample_dump_manifest=manifests / "biosample_dump.yaml",
-        bioproject_snapshot=raw / "bioproject.xml.gz",
-        bioproject_manifest=manifests / "bioproject.yaml",
-        taxonomy_manifest=manifests / "taxonomy.yaml",
-        nodes_dmp=taxonomy / "nodes.dmp",
-        names_dmp=taxonomy / "names.dmp",
-        merged_dmp=taxonomy / "merged.dmp",
-        id_lists_dir=raw / "id_lists",
-        sra_snapshot=raw / "SRA_Accessions.tab",
-        sra_manifest=manifests / "sra.yaml",
-        genbank_snapshot=raw / "assembly_summary_genbank.txt",
-        genbank_manifest=manifests / "genbank_assembly.yaml",
-        refseq_snapshot=raw / "assembly_summary_refseq.txt",
-        refseq_manifest=manifests / "refseq_assembly.yaml",
-        sequence_accessions_dir=raw / "sequence_accessions",
+        raw_dir=tmp_path / "raw",
+        manifests_dir=tmp_path / "manifests",
+        taxonomy_dir=tmp_path / "taxonomy",
         taxa_yaml=taxa_yaml,
-        index_output=raw / "biosample_index.tsv.gz",
     )
+    ani_report, ani_thresholds = paths.snapshot_paths("ani")
+    nodes_dmp, names_dmp, merged_dmp = paths.snapshot_paths("taxonomy")
     write_tsv(
-        paths.atb_snapshot,
+        paths.snapshot_path("atb"),
         [
             _SPECIES_CALLS_HEADER,
             ["SAMN_STRAIN", "Escherichia coli", "Escherichia coli", "T"],
@@ -96,23 +74,23 @@ def fixture_paths(
         ],
     )
     write_tsv(
-        paths.ani_report,
+        ani_report,
         [
             list(ani.REPORT_COLUMNS),
             ["GCA_000000001.1", "na", "562", "Escherichia coli", "98", "90", "na"],
         ],
     )
-    write_tsv(paths.ani_thresholds, [list(ani.THRESHOLD_COLUMNS)])
-    write_biosample_dump(paths.biosample_dump, _BIOSAMPLE_RECORDS)
-    paths.bioproject_snapshot.write_bytes(gzip.compress(b"<PackageSet />\n"))
-    write_dmp(paths.nodes_dmp, _NODES)
-    paths.names_dmp.write_text(
+    write_tsv(ani_thresholds, [list(ani.THRESHOLD_COLUMNS)])
+    write_biosample_dump(paths.snapshot_path("biosample_dump"), _BIOSAMPLE_RECORDS)
+    paths.snapshot_path("bioproject").write_bytes(gzip.compress(b"<PackageSet />\n"))
+    write_dmp(nodes_dmp, _NODES)
+    names_dmp.write_text(
         "562\t|\tEscherichia coli\t|\t\t|\tscientific name\t|\n",
         encoding="utf-8",
     )
-    write_dmp(paths.merged_dmp, _MERGED)
+    write_dmp(merged_dmp, _MERGED)
     write_tsv(
-        paths.sra_snapshot,
+        paths.snapshot_path("sra"),
         [
             _SRA_COLUMNS,
             ["ERR1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"],
@@ -121,7 +99,7 @@ def fixture_paths(
         ],
     )
     write_tsv(
-        paths.genbank_snapshot,
+        paths.snapshot_path("genbank"),
         [
             _ASSEMBLY_HEADER,
             ["GCA_000000001.1", "latest", "SAMN_ATB_ONLY", "PRJNA1"],
@@ -129,7 +107,7 @@ def fixture_paths(
         ],
     )
     write_tsv(
-        paths.refseq_snapshot,
+        paths.snapshot_path("refseq"),
         [
             _ASSEMBLY_HEADER,
             ["GCF_000000001.1", "latest", "SAMN_ACINETO", "PRJNA224116"],
@@ -187,7 +165,7 @@ def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths)
 
     for manifest_path in (
         *fixture_paths.index_manifests().values(),
-        fixture_paths.bioproject_manifest,
+        fixture_paths.manifest_path("bioproject"),
     ):
         assert manifest_path.is_file()
 
@@ -249,30 +227,30 @@ def test_prepare_all_runs_only_the_requested_step_slice(
     fixture_paths: PreparationPaths, write_tsv: Callable[[Path, list[list[str]]], Path]
 ) -> None:
     raw = fixture_paths.index_output.parent
-    fixture_paths.bioproject_snapshot.unlink()
-    fixture_paths.sra_snapshot.unlink()
+    fixture_paths.snapshot_path("bioproject").unlink()
+    fixture_paths.snapshot_path("sra").unlink()
 
     assert prepare_all(paths=fixture_paths, from_step="taxonomy", to_step="biosample") == 0
 
-    assert fixture_paths.taxonomy_manifest.is_file()
+    assert fixture_paths.manifest_path("taxonomy").is_file()
     assert fixture_paths.atb_metadata.is_file()
-    assert fixture_paths.biosample_subset.is_file()
-    assert fixture_paths.biosample_dump_manifest.is_file()
-    assert fixture_paths.biosample_manifest.is_file()
-    assert not fixture_paths.bioproject_manifest.exists()
+    assert fixture_paths.snapshot_path("biosample").is_file()
+    assert fixture_paths.manifest_path("biosample_dump").is_file()
+    assert fixture_paths.manifest_path("biosample").is_file()
+    assert not fixture_paths.manifest_path("bioproject").exists()
     assert not fixture_paths.index_output.exists()
 
     taxonomy_log_before = (raw / "prepare_taxonomy.log").read_text(encoding="utf-8")
     atb_log_before = (raw / "prepare_atb.log").read_text(encoding="utf-8")
-    fixture_paths.bioproject_snapshot.write_bytes(gzip.compress(b"<PackageSet />\n"))
+    fixture_paths.snapshot_path("bioproject").write_bytes(gzip.compress(b"<PackageSet />\n"))
     write_tsv(
-        fixture_paths.sra_snapshot,
+        fixture_paths.snapshot_path("sra"),
         [_SRA_COLUMNS, ["ERR1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"]],
     )
 
     assert prepare_all(paths=fixture_paths, from_step="bioproject", to_step="index") == 0
 
-    assert fixture_paths.bioproject_manifest.is_file()
+    assert fixture_paths.manifest_path("bioproject").is_file()
     assert fixture_paths.index_output.is_file()
     assert provenance_path_for(fixture_paths.index_output).is_file()
     assert (raw / "prepare_taxonomy.log").read_text(encoding="utf-8") == taxonomy_log_before
@@ -304,13 +282,15 @@ def test_prepare_all_no_subset_keeps_existing_subset_when_running_full_pipeline(
     fixture_paths: PreparationPaths,
 ) -> None:
     assert prepare_all(paths=fixture_paths) == 0
-    fixture_paths.biosample_subset.write_bytes(b"existing-subset")
-    manifest_before = fixture_paths.biosample_manifest.read_bytes()
+    biosample_subset = fixture_paths.snapshot_path("biosample")
+    biosample_manifest = fixture_paths.manifest_path("biosample")
+    biosample_subset.write_bytes(b"existing-subset")
+    manifest_before = biosample_manifest.read_bytes()
 
     assert prepare_all(paths=fixture_paths, no_subset=True) == 0
 
-    assert fixture_paths.biosample_subset.read_bytes() == b"existing-subset"
-    assert fixture_paths.biosample_manifest.read_bytes() == manifest_before
+    assert biosample_subset.read_bytes() == b"existing-subset"
+    assert biosample_manifest.read_bytes() == manifest_before
     assert fixture_paths.index_output.is_file()
 
 
@@ -318,15 +298,13 @@ def test_prepare_all_fails_fast_when_snapshot_prerequisites_are_missing(
     fixture_paths: PreparationPaths,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    _, names_dmp, _ = fixture_paths.snapshot_paths("taxonomy")
     expected = [
-        (step_name, getattr(fixture_paths, attr))
-        for attr, step_name in (
-            ("names_dmp", "taxonomy"),
-            ("genbank_snapshot", "ani"),
-            ("taxa_yaml", "biosample"),
-            ("bioproject_snapshot", "bioproject"),
-            ("sra_snapshot", "accessions"),
-        )
+        ("taxonomy", names_dmp),
+        ("ani", fixture_paths.snapshot_path("genbank")),
+        ("biosample", fixture_paths.taxa_yaml),
+        ("bioproject", fixture_paths.snapshot_path("bioproject")),
+        ("accessions", fixture_paths.snapshot_path("sra")),
     ]
     for _, path in expected:
         path.unlink()
@@ -357,57 +335,57 @@ def test_prepare_all_no_subset_fails_fast_when_index_lacks_biosample_manifest(
 
     err = capsys.readouterr().err
     assert "index" in err
-    assert str(fixture_paths.biosample_manifest) in err
-    assert not fixture_paths.taxonomy_manifest.exists()
+    assert str(fixture_paths.manifest_path("biosample")) in err
+    assert not fixture_paths.manifest_path("taxonomy").exists()
 
 
 def test_prepare_all_stops_without_running_downstream_steps_on_step_failure(
     fixture_paths: PreparationPaths,
 ) -> None:
-    fixture_paths.biosample_dump.write_bytes(gzip.compress(b"<BioSampleSet><broken>"))
+    fixture_paths.snapshot_path("biosample_dump").write_bytes(
+        gzip.compress(b"<BioSampleSet><broken>")
+    )
 
     assert prepare_all(paths=fixture_paths) == 1
 
-    assert fixture_paths.taxonomy_manifest.is_file()
+    assert fixture_paths.manifest_path("taxonomy").is_file()
     assert fixture_paths.atb_metadata.is_file()
-    assert not fixture_paths.bioproject_manifest.exists()
+    assert not fixture_paths.manifest_path("bioproject").exists()
     assert not fixture_paths.sequence_accessions_dir.exists()
 
 
 def test_cli_all_forwards_from_to_and_no_subset(
     fixture_paths: PreparationPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(orchestrator, "DEFAULT_PATHS", fixture_paths)
+    monkeypatch.setattr(snapshots, "DEFAULT_PREPARATION_PATHS", fixture_paths)
 
     assert main(["all", "--from", "biosample", "--to", "biosample", "--no-subset"]) == 0
 
     assert (fixture_paths.id_lists_dir / "summary.tsv").is_file()
-    assert fixture_paths.biosample_dump_manifest.is_file()
+    assert fixture_paths.manifest_path("biosample_dump").is_file()
     assert not fixture_paths.atb_metadata.exists()
-    assert not fixture_paths.biosample_subset.exists()
-    assert not fixture_paths.biosample_manifest.exists()
+    assert not fixture_paths.snapshot_path("biosample").exists()
+    assert not fixture_paths.manifest_path("biosample").exists()
     assert not fixture_paths.sequence_accessions_dir.exists()
 
 
-def test_cli_all_rejects_reversed_bounds_before_running_any_step(
-    fixture_paths: PreparationPaths,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("argv", "expected_error"),
+    [
+        (["all", "--from", "index", "--to", "atb"], "after"),
+        (["all", "--to", "bogus"], "invalid choice"),
+    ],
+)
+def test_cli_all_rejects_invalid_step_bounds(
+    argv: list[str],
+    expected_error: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(orchestrator, "DEFAULT_PATHS", fixture_paths)
-
     with pytest.raises(SystemExit) as error:
-        main(["all", "--from", "index", "--to", "atb"])
+        main(argv)
 
     assert error.value.code == 2
-    assert "after" in capsys.readouterr().err
-
-
-def test_cli_all_rejects_unknown_step_names() -> None:
-    with pytest.raises(SystemExit) as error:
-        main(["all", "--to", "bogus"])
-
-    assert error.value.code == 2
+    assert expected_error in capsys.readouterr().err
 
 
 def test_cli_taxonomy_writes_manifest_and_log(
@@ -415,15 +393,16 @@ def test_cli_taxonomy_writes_manifest_and_log(
 ) -> None:
     log_dir = tmp_path / "logs"
     manifest_path = tmp_path / "custom_taxonomy.yaml"
+    nodes_dmp, names_dmp, merged_dmp = fixture_paths.snapshot_paths("taxonomy")
     exit_code = main(
         [
             "taxonomy",
             "--nodes-dmp",
-            str(fixture_paths.nodes_dmp),
+            str(nodes_dmp),
             "--names-dmp",
-            str(fixture_paths.names_dmp),
+            str(names_dmp),
             "--merged-dmp",
-            str(fixture_paths.merged_dmp),
+            str(merged_dmp),
             "--manifest-path",
             str(manifest_path),
             "--log-dir",
@@ -451,7 +430,7 @@ def test_cli_bioproject_writes_manifest_and_log(
         [
             "bioproject",
             "--input",
-            str(fixture_paths.bioproject_snapshot),
+            str(fixture_paths.snapshot_path("bioproject")),
             "--manifest-path",
             str(manifest_path),
             "--log-dir",

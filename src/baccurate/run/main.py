@@ -4,7 +4,7 @@ import logging
 from collections.abc import Sequence
 from time import monotonic
 
-from baccurate import paths
+from baccurate import paths, snapshots
 from baccurate.adapters.progress import progress_context
 from baccurate.extraction.extract import run_extraction
 from baccurate.run.dataset_builder import DatasetBuilder, DatasetBuildRequest
@@ -69,8 +69,8 @@ def main(
                     biosample_input_path=paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
                     bioproject_input_path=paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
                     extracted_metadata_path=invocation.extracted_metadata_path,
-                    biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-                    bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
+                    biosample_manifest_path=snapshots.manifest_path("biosample"),
+                    bioproject_manifest_path=snapshots.manifest_path("bioproject"),
                 )
                 extraction_started = monotonic()
                 logger.info(
@@ -98,8 +98,8 @@ def main(
                 run_report.record_reused_extraction(
                     extracted_metadata_path=invocation.extracted_metadata_path,
                     taxon_registry=invocation.registry,
-                    biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-                    bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
+                    biosample_manifest_path=snapshots.manifest_path("biosample"),
+                    bioproject_manifest_path=snapshots.manifest_path("bioproject"),
                 )
                 run_report.transition(RunPhase.DATASET_STREAMING)
                 logger.info("Using extracted metadata from: %s", invocation.extracted_metadata_path)
@@ -107,8 +107,8 @@ def main(
             logger.info("Streaming started")
             request = DatasetBuildRequest(
                 extracted_metadata=invocation.extracted_metadata_path,
-                biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-                bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
+                biosample_manifest_path=snapshots.manifest_path("biosample"),
+                bioproject_manifest_path=snapshots.manifest_path("bioproject"),
                 requested_taxa=tuple(invocation.taxon_keys),
                 requested_targets=invocation.active_targets,
                 final_destination=invocation.outputs.dataset,

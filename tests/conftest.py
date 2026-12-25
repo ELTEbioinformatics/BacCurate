@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from baccurate import snapshots as snapshot_registry
 from baccurate.extraction.tables import COLUMNS
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
@@ -511,6 +512,20 @@ def _write_extracted_metadata(
         writer = csv.DictWriter(stream, COLUMNS, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+
+
+def override_manifest_paths(monkeypatch: pytest.MonkeyPatch, **overrides: Path) -> None:
+    """Redirect default manifest lookups for the named snapshot keys."""
+    original_manifest_path = snapshot_registry.manifest_path
+    monkeypatch.setattr(
+        snapshot_registry,
+        "manifest_path",
+        lambda key, manifests_dir=None: (
+            overrides[key]
+            if manifests_dir is None and key in overrides
+            else original_manifest_path(key, manifests_dir)
+        ),
+    )
 
 
 def _write_manifest(

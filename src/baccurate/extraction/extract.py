@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from baccurate import paths
+from baccurate import paths, snapshots
 from baccurate.extraction.bioproject import resolve_bioproject_accessions
 from baccurate.extraction.manual_review import ReviewWorklists
 from baccurate.extraction.selection import SelectionConfig
@@ -71,8 +71,8 @@ def run_extraction(
     snapshot_pair = validate_snapshot_pair(
         biosample_snapshot_path=paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
         bioproject_snapshot_path=paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-        biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-        bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        biosample_manifest_path=snapshots.manifest_path("biosample"),
+        bioproject_manifest_path=snapshots.manifest_path("bioproject"),
     )
 
     counters = SelectionCounters()
@@ -164,8 +164,8 @@ def run_extraction(
         )
 
         provenance = ExtractedMetadataProvenance.create(
-            biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-            bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
+            biosample_manifest_path=snapshots.manifest_path("biosample"),
+            bioproject_manifest_path=snapshots.manifest_path("bioproject"),
             extracted_metadata_path=temporary_output_path,
         )
         provenance.write(temporary_provenance_path)

@@ -18,11 +18,10 @@ from baccurate.adapters.tsv import iter_tsv_rows
 from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotFile
+from baccurate.snapshots import SNAPSHOTS
 
 log = logging.getLogger(__name__)
 
-DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/"
-DEFAULT_SNAPSHOT_ID_PREFIX = "ncbi-ani"
 DEFAULT_ANI_THRESHOLD = 96.0
 MIN_QUERY_COVERAGE = 50.0
 MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
@@ -180,12 +179,13 @@ def build(
             writer.writerow(ANI_SPECIES_COLUMNS)
             writer.writerows(rows)
         output_sha256 = sha256_file(staged_output_path)
+        spec = SNAPSHOTS["ani"]
         MultiFileSnapshotManifest(
-            snapshot_id=f"{DEFAULT_SNAPSHOT_ID_PREFIX}-{retrieved_on.isoformat()}",
-            provider="NCBI Assembly",
-            url=DEFAULT_URL,
+            snapshot_id=f"{spec.snapshot_id_prefix}-{retrieved_on.isoformat()}",
+            provider=spec.provider,
+            url=spec.url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             files=tuple(
                 SnapshotFile(name=path.name, sha256=sha256_by_path[path])
                 for path in (report_path, thresholds_path)

@@ -19,13 +19,13 @@ from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, load_scope
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 
 log = logging.getLogger(__name__)
 
 PROGRESS_EVERY = 2_000_000
 ID_LIST_HEADER = "accession\ttaxid\torganism\n"
 SUMMARY_HEADER = "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
-DUMP_URL = "https://ftp.ncbi.nlm.nih.gov/biosample/"
 
 
 class _Sha256Reader:
@@ -174,24 +174,26 @@ def build(
         _write_summary(
             stage(id_lists_dir / "summary.tsv"), counts, taxids_of, id_list_paths, dump_path.name
         )
-        dump_snapshot_id = f"ncbi-biosample-{retrieved_on.isoformat()}"
+        dump_spec = SNAPSHOTS["biosample_dump"]
+        dump_snapshot_id = f"{dump_spec.snapshot_id_prefix}-{retrieved_on.isoformat()}"
         SnapshotManifest(
             snapshot_id=dump_snapshot_id,
-            provider="NCBI BioSample",
-            url=DUMP_URL,
+            provider=dump_spec.provider,
+            url=dump_spec.url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=dump_spec.snapshot_as_of,
             file=SnapshotFile(name=dump_path.name, sha256=dump_sha256),
         ).write(stage(dump_manifest_path))
         log.info("manifest: %s", dump_manifest_path)
         if staged_subset_path is not None:
+            subset_spec = SNAPSHOTS["biosample"]
             subset_sha256 = sha256_file(staged_subset_path)
             SnapshotManifest(
-                snapshot_id=f"baccurate-biosample-subset-{retrieved_on.isoformat()}",
-                provider="BacCurate",
-                url=None,
+                snapshot_id=f"{subset_spec.snapshot_id_prefix}-{retrieved_on.isoformat()}",
+                provider=subset_spec.provider,
+                url=subset_spec.url,
                 retrieved_on=retrieved_on,
-                snapshot_as_of=None,
+                snapshot_as_of=subset_spec.snapshot_as_of,
                 derived_from=dump_snapshot_id,
                 file=SnapshotFile(name=subset_path.name, sha256=subset_sha256),
             ).write(stage(manifest_path))

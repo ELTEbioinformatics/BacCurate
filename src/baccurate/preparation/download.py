@@ -14,22 +14,9 @@ from pathlib import Path
 import httpx
 from tqdm import tqdm
 
+from baccurate import snapshots
 from baccurate.adapters.staging import staged_outputs
-from baccurate.paths import (
-    DEFAULT_ANI_REPORT_PATH,
-    DEFAULT_ANI_THRESHOLDS_PATH,
-    DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-    DEFAULT_BIOSAMPLE_DUMP_PATH,
-)
-from baccurate.preparation import (
-    ani,
-    atb,
-    biosample,
-    orchestrator,
-    sequence_accessions,
-)
-from baccurate.preparation.orchestrator import PreparationPaths
-from baccurate.preparation.record_snapshot import BIOPROJECT_DEFAULT_URL, TAXONOMY_DEFAULT_URL
+from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 
 CHUNK_SIZE = 256 * 1024
 DEFAULT_TIMEOUT = httpx.Timeout(connect=30.0, read=60.0, write=30.0, pool=30.0)
@@ -85,59 +72,61 @@ class MultiFileSnapshot:
         return tuple(destination for _, destination in self.members)
 
 
-SnapshotSpec = FileSnapshot | ArchiveSnapshot | MultiFileSnapshot
+DownloadSpec = FileSnapshot | ArchiveSnapshot | MultiFileSnapshot
 
 
-def build_specs(paths: PreparationPaths | None = None) -> dict[str, SnapshotSpec]:
-    """Return the upstream snapshot specs mapped to the given preparation paths."""
-    active_paths = orchestrator.DEFAULT_PATHS if paths is None else paths
+def _required_url(key: str) -> str:
+    url = SNAPSHOTS[key].url
+    if url is None:
+        raise ValueError(f"snapshot {key!r} has no download URL")
+    return url
+
+
+def build_specs(paths: PreparationPaths | None = None) -> dict[str, DownloadSpec]:
+    """Return download specs for the upstream snapshots mapped to the given preparation paths."""
+    active_paths = snapshots.DEFAULT_PREPARATION_PATHS if paths is None else paths
+    biosample_dump_path = active_paths.snapshot_path("biosample_dump")
+    bioproject_path = active_paths.snapshot_path("bioproject")
     return {
         "biosample": FileSnapshot(
             name="biosample",
-            url=f"{biosample.DUMP_URL}{DEFAULT_BIOSAMPLE_DUMP_PATH.name}",
-            destination=active_paths.biosample_dump,
+            url=f"{_required_url('biosample_dump')}{biosample_dump_path.name}",
+            destination=biosample_dump_path,
         ),
         "bioproject": FileSnapshot(
             name="bioproject",
-            url=f"{BIOPROJECT_DEFAULT_URL}{DEFAULT_BIOPROJECT_SNAPSHOT_PATH.name}",
-            destination=active_paths.bioproject_snapshot,
+            url=f"{_required_url('bioproject')}{bioproject_path.name}",
+            destination=bioproject_path,
         ),
         "atb": FileSnapshot(
             name="atb",
-            url=atb.DEFAULT_URL,
-            destination=active_paths.atb_snapshot,
+            url=_required_url("atb"),
+            destination=active_paths.snapshot_path("atb"),
         ),
         "ani": MultiFileSnapshot(
             name="ani",
-            url=ani.DEFAULT_URL,
-            members=(
-                (DEFAULT_ANI_REPORT_PATH.name, active_paths.ani_report),
-                (DEFAULT_ANI_THRESHOLDS_PATH.name, active_paths.ani_thresholds),
-            ),
+            url=_required_url("ani"),
+            members=tuple((path.name, path) for path in active_paths.snapshot_paths("ani")),
         ),
         "genbank": FileSnapshot(
             name="genbank",
-            url=sequence_accessions.BULK_REPORTS["genbank"].url,
-            destination=active_paths.genbank_snapshot,
+            url=_required_url("genbank"),
+            destination=active_paths.snapshot_path("genbank"),
         ),
         "refseq": FileSnapshot(
             name="refseq",
-            url=sequence_accessions.BULK_REPORTS["refseq"].url,
-            destination=active_paths.refseq_snapshot,
+            url=_required_url("refseq"),
+            destination=active_paths.snapshot_path("refseq"),
         ),
         "sra": FileSnapshot(
             name="sra",
-            url=sequence_accessions.BULK_REPORTS["sra"].url,
-            destination=active_paths.sra_snapshot,
+            url=_required_url("sra"),
+            destination=active_paths.snapshot_path("sra"),
         ),
         "taxonomy": ArchiveSnapshot(
             name="taxonomy",
-            url=f"{TAXONOMY_DEFAULT_URL}taxdmp.zip",
-            members=(
-                ("nodes.dmp", active_paths.nodes_dmp),
-                ("names.dmp", active_paths.names_dmp),
-                ("merged.dmp", active_paths.merged_dmp),
-            ),
+            url=f"{_required_url('taxonomy')}taxdmp.zip",
+            members=tuple((path.name, path) for path in active_paths.snapshot_paths("taxonomy")),
         ),
     }
 

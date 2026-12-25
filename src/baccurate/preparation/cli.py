@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from baccurate import snapshots
 from baccurate.preparation import (
     ani,
     atb,
@@ -16,17 +17,16 @@ from baccurate.preparation import (
     orchestrator,
     sequence_accessions,
 )
-from baccurate.preparation.record_snapshot import (
-    BIOPROJECT_DEFAULT_URL,
-    TAXONOMY_DEFAULT_URL,
-    record_snapshot,
-)
+from baccurate.preparation.record_snapshot import record_snapshot
 from baccurate.preparation.scope import ScopeInputs
 from baccurate.preparation.step import run_step
+from baccurate.snapshots import SNAPSHOTS
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    defaults = orchestrator.DEFAULT_PATHS
+    defaults = snapshots.DEFAULT_PREPARATION_PATHS
+    nodes_dmp, names_dmp, merged_dmp = defaults.snapshot_paths("taxonomy")
+    ani_report, ani_thresholds = defaults.snapshot_paths("ani")
     bulk_report_snapshots = defaults.bulk_report_snapshots()
     bulk_report_manifests = defaults.bulk_report_manifests()
     index_manifests = defaults.index_manifests()
@@ -91,13 +91,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             "their multi-file snapshot manifest."
         ),
     )
-    taxonomy_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
-    taxonomy_parser.add_argument("--names-dmp", type=Path, default=defaults.names_dmp)
-    taxonomy_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    taxonomy_parser.add_argument("--nodes-dmp", type=Path, default=nodes_dmp)
+    taxonomy_parser.add_argument("--names-dmp", type=Path, default=names_dmp)
+    taxonomy_parser.add_argument("--merged-dmp", type=Path, default=merged_dmp)
     taxonomy_parser.add_argument(
         "--manifest-path",
         type=Path,
-        default=defaults.taxonomy_manifest,
+        default=defaults.manifest_path("taxonomy"),
         help="snapshot manifest",
     )
     taxonomy_parser.add_argument(
@@ -111,7 +111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the latest UTC modification date across the .dmp files",
     )
-    taxonomy_parser.add_argument("--url", default=TAXONOMY_DEFAULT_URL)
+    taxonomy_parser.add_argument("--url", default=SNAPSHOTS["taxonomy"].url)
     atb_parser = steps.add_parser(
         "atb",
         help="build the ATB metadata table and its snapshot manifest",
@@ -121,13 +121,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     atb_parser.add_argument(
-        "--input", type=Path, default=defaults.atb_snapshot, help="species_calls.tsv.gz"
+        "--input",
+        type=Path,
+        default=defaults.snapshot_path("atb"),
+        help="species_calls.tsv.gz",
     )
     atb_parser.add_argument(
         "--output", type=Path, default=defaults.atb_metadata, help="output gzipped table (.tsv.gz)"
     )
     atb_parser.add_argument(
-        "--manifest-path", type=Path, default=defaults.atb_manifest, help="snapshot manifest"
+        "--manifest-path",
+        type=Path,
+        default=defaults.manifest_path("atb"),
+        help="snapshot manifest",
     )
     atb_parser.add_argument(
         "--retrieved-on",
@@ -135,7 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="YYYY-MM-DD; defaults to the UTC date of the input's modification time",
     )
     atb_parser.add_argument("--snapshot-id", default=atb.DEFAULT_SNAPSHOT_ID)
-    atb_parser.add_argument("--url", default=atb.DEFAULT_URL)
+    atb_parser.add_argument("--url", default=SNAPSHOTS["atb"].url)
     ani_parser = steps.add_parser(
         "ani",
         help="build the ANI species table and its snapshot manifest",
@@ -145,18 +151,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     ani_parser.add_argument(
-        "--report", type=Path, default=defaults.ani_report, help="ANI_report_prokaryotes.txt"
+        "--report", type=Path, default=ani_report, help="ANI_report_prokaryotes.txt"
     )
     ani_parser.add_argument(
         "--thresholds",
         type=Path,
-        default=defaults.ani_thresholds,
+        default=ani_thresholds,
         help="prokaryote_ANI_species_specific_threshold.txt",
     )
     ani_parser.add_argument(
         "--assembly-summary",
         type=Path,
-        default=defaults.genbank_snapshot,
+        default=defaults.snapshot_path("genbank"),
         help="assembly_summary_genbank.txt",
     )
     ani_parser.add_argument(
@@ -166,7 +172,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="output gzipped table (.tsv.gz)",
     )
     ani_parser.add_argument(
-        "--manifest-path", type=Path, default=defaults.ani_manifest, help="snapshot manifest"
+        "--manifest-path",
+        type=Path,
+        default=defaults.manifest_path("ani"),
+        help="snapshot manifest",
     )
     ani_parser.add_argument(
         "--retrieved-on",
@@ -187,7 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dump",
         nargs="?",
         type=Path,
-        default=defaults.biosample_dump,
+        default=defaults.snapshot_path("biosample_dump"),
         help="BioSample dump (.xml or .xml.gz)",
     )
     biosample_parser.add_argument(
@@ -196,13 +205,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     biosample_parser.add_argument(
         "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
-    biosample_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
-    biosample_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    biosample_parser.add_argument("--nodes-dmp", type=Path, default=nodes_dmp)
+    biosample_parser.add_argument("--merged-dmp", type=Path, default=merged_dmp)
     biosample_parser.add_argument("--id-lists-dir", type=Path, default=defaults.id_lists_dir)
     biosample_parser.add_argument(
         "--subset",
         type=Path,
-        default=defaults.biosample_subset,
+        default=defaults.snapshot_path("biosample"),
         help="filtered subset XML (.xml.gz)",
     )
     biosample_parser.add_argument(
@@ -213,13 +222,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     biosample_parser.add_argument(
         "--manifest-path",
         type=Path,
-        default=defaults.biosample_manifest,
+        default=defaults.manifest_path("biosample"),
         help="subset snapshot manifest",
     )
     biosample_parser.add_argument(
         "--dump-manifest-path",
         type=Path,
-        default=defaults.biosample_dump_manifest,
+        default=defaults.manifest_path("biosample_dump"),
         help="dump snapshot manifest",
     )
     biosample_parser.add_argument(
@@ -235,13 +244,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     bioproject_parser.add_argument(
         "--input",
         type=Path,
-        default=defaults.bioproject_snapshot,
+        default=defaults.snapshot_path("bioproject"),
         help="bioproject.xml.gz",
     )
     bioproject_parser.add_argument(
         "--manifest-path",
         type=Path,
-        default=defaults.bioproject_manifest,
+        default=defaults.manifest_path("bioproject"),
         help="snapshot manifest",
     )
     bioproject_parser.add_argument(
@@ -255,7 +264,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the UTC date of the input's modification time",
     )
-    bioproject_parser.add_argument("--url", default=BIOPROJECT_DEFAULT_URL)
+    bioproject_parser.add_argument("--url", default=SNAPSHOTS["bioproject"].url)
     accessions_parser = steps.add_parser(
         "accessions",
         help="filter the SRA, GenBank, and RefSeq bulk reports to the BioSample accessions",
@@ -291,8 +300,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     accessions_parser.add_argument(
         "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
-    accessions_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
-    accessions_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    accessions_parser.add_argument("--nodes-dmp", type=Path, default=nodes_dmp)
+    accessions_parser.add_argument("--merged-dmp", type=Path, default=merged_dmp)
     accessions_parser.add_argument(
         "--output-dir",
         type=Path,
@@ -316,8 +325,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     index_parser.add_argument(
         "--atb", type=Path, default=defaults.atb_metadata, help="ATB metadata table"
     )
-    index_parser.add_argument("--nodes-dmp", type=Path, default=defaults.nodes_dmp)
-    index_parser.add_argument("--merged-dmp", type=Path, default=defaults.merged_dmp)
+    index_parser.add_argument("--nodes-dmp", type=Path, default=nodes_dmp)
+    index_parser.add_argument("--merged-dmp", type=Path, default=merged_dmp)
     index_parser.add_argument(
         "--sequence-accessions-dir",
         type=Path,
@@ -341,7 +350,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"--{key.replace('_', '-')}-manifest-path",
             type=Path,
             default=manifest_path,
-            help=f"{biosample_index.MANIFEST_LABELS[key]} snapshot manifest",
+            help=f"{SNAPSHOTS[key].label} snapshot manifest",
         )
     args = parser.parse_args(argv)
 
@@ -367,8 +376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             lambda: record_snapshot(
                 paths=(args.nodes_dmp, args.names_dmp, args.merged_dmp),
                 manifest_path=args.manifest_path,
-                snapshot_id_prefix="ncbi-taxonomy",
-                provider="NCBI Taxonomy",
+                spec=SNAPSHOTS["taxonomy"],
                 url=args.url,
                 retrieved_on=args.retrieved_on,
             ),
@@ -416,8 +424,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             lambda: record_snapshot(
                 paths=(args.input,),
                 manifest_path=args.manifest_path,
-                snapshot_id_prefix="ncbi-bioproject",
-                provider="NCBI BioProject",
+                spec=SNAPSHOTS["bioproject"],
                 url=args.url,
                 retrieved_on=args.retrieved_on,
             ),

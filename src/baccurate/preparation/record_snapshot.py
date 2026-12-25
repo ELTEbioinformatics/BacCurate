@@ -15,20 +15,17 @@ from baccurate.provenance.snapshot_manifest import (
     SnapshotFile,
     SnapshotManifest,
 )
+from baccurate.snapshots import SnapshotSpec
 
 log = logging.getLogger(__name__)
-
-BIOPROJECT_DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/bioproject/"
-TAXONOMY_DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/"
 
 
 def record_snapshot(
     *,
     paths: Sequence[Path],
     manifest_path: Path,
-    snapshot_id_prefix: str,
-    provider: str,
-    url: str,
+    spec: SnapshotSpec,
+    url: str | None = None,
     retrieved_on: date | None = None,
 ) -> None:
     """Hash snapshot files and write a single- or multi-file snapshot manifest."""
@@ -43,24 +40,25 @@ def record_snapshot(
         files.append(SnapshotFile(name=path.name, sha256=sha256))
     log.info("retrieved_on: %s", retrieved_on)
 
-    snapshot_id = f"{snapshot_id_prefix}-{retrieved_on.isoformat()}"
+    snapshot_id = f"{spec.snapshot_id_prefix}-{retrieved_on.isoformat()}"
+    manifest_url = spec.url if url is None else url
     manifest: SnapshotManifest | MultiFileSnapshotManifest
     if len(files) == 1:
         manifest = SnapshotManifest(
             snapshot_id=snapshot_id,
-            provider=provider,
-            url=url,
+            provider=spec.provider,
+            url=manifest_url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             file=files[0],
         )
     else:
         manifest = MultiFileSnapshotManifest(
             snapshot_id=snapshot_id,
-            provider=provider,
-            url=url,
+            provider=spec.provider,
+            url=manifest_url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             files=tuple(sorted(files, key=lambda file: file.name)),
         )
     with staged_outputs() as stage:

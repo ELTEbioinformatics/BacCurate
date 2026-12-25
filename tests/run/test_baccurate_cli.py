@@ -11,6 +11,7 @@ import pytest
 import baccurate.run.invocation as invocation_module
 import baccurate.run.main as main_module
 from baccurate import paths
+from baccurate import snapshots as snapshot_registry
 from baccurate.adapters.config_yaml import ConfigError
 from baccurate.extraction.selection import SelectionConfigError
 from baccurate.extraction.tables import COLUMNS
@@ -25,6 +26,7 @@ from baccurate.standardization.isolation_source_config import (
     IsolationSourceConfig,
 )
 from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
+from tests.conftest import override_manifest_paths
 
 
 def _fail_if_run_resources_started(*_args: object, **_kwargs: object) -> None:
@@ -459,15 +461,10 @@ def test_pipeline_cli_forwards_taxonomy_dumps_to_extraction_and_compares_taxa(
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
     )
-    monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path)
-    monkeypatch.setattr(
-        paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
-    )
-    monkeypatch.setattr(
-        invocation_module, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path
-    )
-    monkeypatch.setattr(
-        invocation_module, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
+    override_manifest_paths(
+        monkeypatch,
+        biosample=snapshots.biosample_manifest_path,
+        bioproject=snapshots.bioproject_manifest_path,
     )
     monkeypatch.setattr(paths, "DEFAULT_INDEX_TSV", prepared_index)
 
@@ -515,8 +512,8 @@ def _prepare_empty_extracted_metadata(
     extracted_metadata = tmp_path / "custom_metadata.tsv"
     rows = ["\t".join(record.get(column, "") for column in COLUMNS) for record in records or []]
     extracted_metadata.write_text("\n".join(("\t".join(COLUMNS), *rows)) + "\n", encoding="utf-8")
-    biosample_manifest_path = invocation_module.DEFAULT_BIOSAMPLE_MANIFEST_PATH
-    bioproject_manifest_path = invocation_module.DEFAULT_BIOPROJECT_MANIFEST_PATH
+    biosample_manifest_path = snapshot_registry.manifest_path("biosample")
+    bioproject_manifest_path = snapshot_registry.manifest_path("bioproject")
     biosample_manifest = SnapshotManifest.load(biosample_manifest_path)
     bioproject_manifest = SnapshotManifest.load(bioproject_manifest_path)
     ExtractedMetadataProvenance(

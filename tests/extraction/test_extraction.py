@@ -24,7 +24,7 @@ from baccurate.provenance.extracted_metadata import (
     validate_extracted_metadata,
 )
 from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
-from tests.conftest import create_taxonomy_dumps
+from tests.conftest import create_taxonomy_dumps, override_manifest_paths
 
 ROOT = Path(__file__).parents[2]
 
@@ -55,9 +55,10 @@ def _configure_internal_paths(
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
     )
-    monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path)
-    monkeypatch.setattr(
-        paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
+    override_manifest_paths(
+        monkeypatch,
+        biosample=snapshots.biosample_manifest_path,
+        bioproject=snapshots.bioproject_manifest_path,
     )
     monkeypatch.setattr(paths, "DEFAULT_NODES_DMP", taxonomy.nodes_dmp)
     monkeypatch.setattr(paths, "DEFAULT_NAMES_DMP", taxonomy.names_dmp)

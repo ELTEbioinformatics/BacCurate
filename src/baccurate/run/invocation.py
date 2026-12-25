@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from baccurate import snapshots
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
 from baccurate.paths import (
     CONFIG_DIR,
-    DEFAULT_BIOPROJECT_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_MANIFEST_PATH,
     DEFAULT_EXTRACTED_TSV,
     DEFAULT_NAMES_DMP,
     DEFAULT_NODES_DMP,
@@ -200,8 +199,8 @@ def resolve_invocation(
     disable_progress = args.quiet
     configuration_paths = [
         TAXA_YAML,
-        DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-        DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        snapshots.manifest_path("biosample"),
+        snapshots.manifest_path("bioproject"),
     ]
     # The taxon registry is resolved before argument parsing; remaining config
     # filenames are resolved after target and extraction selection.

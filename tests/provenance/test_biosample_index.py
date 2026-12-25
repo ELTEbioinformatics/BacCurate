@@ -7,7 +7,6 @@ import yaml
 from pydantic import ValidationError
 
 from baccurate.provenance.biosample_index import (
-    MANIFEST_ROLES,
     BiosampleIndexInputs,
     BiosampleIndexOutput,
     BiosampleIndexProvenance,
@@ -15,6 +14,7 @@ from baccurate.provenance.biosample_index import (
     ManifestRecord,
     provenance_path_for,
 )
+from baccurate.snapshots import INDEX_MANIFEST_KEYS
 
 _SHA_A = "a" * 64
 _SHA_B = "b" * 64
@@ -24,7 +24,7 @@ _SHA_C = "c" * 64
 def _manifests() -> dict[str, ManifestRecord]:
     return {
         role: ManifestRecord(snapshot_id=f"snap-{role}", manifest_sha256=_SHA_A)
-        for role in MANIFEST_ROLES
+        for role in INDEX_MANIFEST_KEYS
     }
 
 
@@ -76,7 +76,7 @@ def test_biosample_index_provenance_round_trips_deterministically(tmp_path: Path
 
     raw_bytes = path.read_bytes()
     assert b"\r\n" not in raw_bytes
-    assert list(yaml.safe_load(raw_bytes)["manifests"]) == list(MANIFEST_ROLES)
+    assert list(yaml.safe_load(raw_bytes)["manifests"]) == list(INDEX_MANIFEST_KEYS)
     assert BiosampleIndexProvenance.load(path) == provenance
 
 

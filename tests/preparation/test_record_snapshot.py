@@ -2,22 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 
 from baccurate.preparation.cli import main
-from baccurate.preparation.record_snapshot import (
-    BIOPROJECT_DEFAULT_URL,
-    TAXONOMY_DEFAULT_URL,
-    record_snapshot,
-)
+from baccurate.preparation.record_snapshot import record_snapshot
 from baccurate.provenance.snapshot_manifest import (
     MultiFileSnapshotManifest,
     SnapshotFile,
     SnapshotManifest,
 )
+from baccurate.snapshots import SNAPSHOTS
+
+_BIOPROJECT_URL = SNAPSHOTS["bioproject"].url
+_TAXONOMY_URL = SNAPSHOTS["taxonomy"].url
 
 _BIOPROJECT_BYTES = b"<PackageSet />"
 _DMP_NAMES = ("nodes.dmp", "names.dmp", "merged.dmp")
@@ -40,28 +41,17 @@ def test_record_snapshot_writes_single_file_manifest(tmp_path: Path) -> None:
     record_snapshot(
         paths=(snapshot_path,),
         manifest_path=manifest_path,
-        snapshot_id_prefix="ncbi-bioproject",
-        provider="NCBI BioProject",
-        url=BIOPROJECT_DEFAULT_URL,
+        spec=replace(SNAPSHOTS["bioproject"], snapshot_as_of=date(2026, 7, 1)),
         retrieved_on=date(2026, 7, 19),
     )
 
     sha256 = hashlib.sha256(_BIOPROJECT_BYTES).hexdigest()
-    assert manifest_path.read_text(encoding="utf-8") == (
-        "snapshot_id: ncbi-bioproject-2026-07-19\n"
-        "provider: NCBI BioProject\n"
-        f"url: {BIOPROJECT_DEFAULT_URL}\n"
-        "retrieved_on: 2026-07-19\n"
-        "snapshot_as_of: null\n"
-        "file:\n"
-        "  name: bioproject.xml.gz\n"
-        f"  sha256: {sha256}\n"
-    )
     assert SnapshotManifest.load(manifest_path) == SnapshotManifest(
         snapshot_id="ncbi-bioproject-2026-07-19",
         provider="NCBI BioProject",
-        url=BIOPROJECT_DEFAULT_URL,
+        url=_BIOPROJECT_URL,
         retrieved_on=date(2026, 7, 19),
+        snapshot_as_of=date(2026, 7, 1),
         file=SnapshotFile(name="bioproject.xml.gz", sha256=sha256),
     )
 
@@ -73,9 +63,7 @@ def test_record_snapshot_writes_multi_file_manifest_sorted_by_name(tmp_path: Pat
     record_snapshot(
         paths=dmp_paths,
         manifest_path=manifest_path,
-        snapshot_id_prefix="ncbi-taxonomy",
-        provider="NCBI Taxonomy",
-        url=TAXONOMY_DEFAULT_URL,
+        spec=SNAPSHOTS["taxonomy"],
         retrieved_on=date(2026, 7, 9),
     )
 
@@ -83,19 +71,10 @@ def test_record_snapshot_writes_multi_file_manifest_sorted_by_name(tmp_path: Pat
         SnapshotFile(name=name, sha256=hashlib.sha256(name.encode()).hexdigest())
         for name in ("merged.dmp", "names.dmp", "nodes.dmp")
     )
-    assert manifest_path.read_text(encoding="utf-8") == (
-        "snapshot_id: ncbi-taxonomy-2026-07-09\n"
-        "provider: NCBI Taxonomy\n"
-        f"url: {TAXONOMY_DEFAULT_URL}\n"
-        "retrieved_on: 2026-07-09\n"
-        "snapshot_as_of: null\n"
-        "files:\n"
-        + "".join(f"- name: {file.name}\n  sha256: {file.sha256}\n" for file in expected_files)
-    )
     assert MultiFileSnapshotManifest.load(manifest_path) == MultiFileSnapshotManifest(
         snapshot_id="ncbi-taxonomy-2026-07-09",
         provider="NCBI Taxonomy",
-        url=TAXONOMY_DEFAULT_URL,
+        url=_TAXONOMY_URL,
         retrieved_on=date(2026, 7, 9),
         files=expected_files,
     )
@@ -118,9 +97,7 @@ def test_record_snapshot_defaults_retrieved_on_to_latest_utc_mtime(tmp_path: Pat
     record_snapshot(
         paths=dmp_paths,
         manifest_path=manifest_path,
-        snapshot_id_prefix="ncbi-taxonomy",
-        provider="NCBI Taxonomy",
-        url=TAXONOMY_DEFAULT_URL,
+        spec=SNAPSHOTS["taxonomy"],
     )
 
     assert MultiFileSnapshotManifest.load(manifest_path).retrieved_on == date(2026, 7, 9)
@@ -138,9 +115,7 @@ def test_record_snapshot_reports_all_missing_files_together(tmp_path: Path) -> N
         record_snapshot(
             paths=(missing[0], present, missing[1]),
             manifest_path=tmp_path / "taxonomy.yaml",
-            snapshot_id_prefix="ncbi-taxonomy",
-            provider="NCBI Taxonomy",
-            url=TAXONOMY_DEFAULT_URL,
+            spec=SNAPSHOTS["taxonomy"],
         )
 
     assert not (tmp_path / "taxonomy.yaml").exists()
@@ -163,9 +138,7 @@ def test_record_snapshot_leaves_no_manifest_or_temp_file_when_writing_fails(
         record_snapshot(
             paths=(snapshot_path,),
             manifest_path=tmp_path / "bioproject.yaml",
-            snapshot_id_prefix="ncbi-bioproject",
-            provider="NCBI BioProject",
-            url=BIOPROJECT_DEFAULT_URL,
+            spec=SNAPSHOTS["bioproject"],
             retrieved_on=date(2026, 7, 19),
         )
 

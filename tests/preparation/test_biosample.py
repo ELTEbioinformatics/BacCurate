@@ -15,6 +15,7 @@ from baccurate.preparation.cli import main
 from baccurate.preparation.scope import ScopeInputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 from baccurate.taxon_registry.registry import TaxonRegistry
 
 _NODES = [(1, 1), (470, 1), (562, 1), (620, 1), (10, 562), (999, 1)]
@@ -112,7 +113,7 @@ def test_build_writes_id_lists_summary_subset_and_manifests(
     assert SnapshotManifest.load(out / "biosample_dump.yaml") == SnapshotManifest(
         snapshot_id="ncbi-biosample-2026-01-02",
         provider="NCBI BioSample",
-        url=biosample.DUMP_URL,
+        url=SNAPSHOTS["biosample_dump"].url,
         retrieved_on=date(2026, 1, 2),
         file=SnapshotFile(name="biosample_set.xml.gz", sha256=sha256_file(inputs["dump_path"])),
     )

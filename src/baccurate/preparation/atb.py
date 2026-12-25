@@ -14,6 +14,7 @@ from baccurate.adapters.tsv import iter_tsv_rows
 from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import (
     NA,
@@ -23,8 +24,7 @@ from baccurate.taxon_registry.species_label_matching import (
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SNAPSHOT_ID = "allthebacteria-species-calls-2025-05"
-DEFAULT_URL = "https://osf.io/download/699f15825f818865268accd2/"
+DEFAULT_SNAPSHOT_ID = f"{SNAPSHOTS['atb'].snapshot_id_prefix}-2025-05"
 SPECIES_CALLS_COLUMNS = ("sample_accession", "sylph_species", "HQ")
 ATB_METADATA_COLUMNS = ("accession", "atb_species", "atb_hq")
 ATB_HQ_BY_FLAG = {"T": "true", "F": "false"}
@@ -87,7 +87,7 @@ def build(
     manifest_path: Path,
     retrieved_on: date | None = None,
     snapshot_id: str = DEFAULT_SNAPSHOT_ID,
-    url: str = DEFAULT_URL,
+    url: str | None = SNAPSHOTS["atb"].url,
 ) -> None:
     """Write the ATB metadata table and snapshot manifest, or neither.
 
@@ -112,12 +112,13 @@ def build(
         staged_output_path = stage(output_path)
         _write_table(staged_output_path, rows_by_accession)
         output_sha256 = sha256_file(staged_output_path)
+        spec = SNAPSHOTS["atb"]
         SnapshotManifest(
             snapshot_id=snapshot_id,
-            provider="AllTheBacteria",
+            provider=spec.provider,
             url=url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             file=SnapshotFile(name=input_path.name, sha256=input_sha256),
         ).write(stage(manifest_path))
     log.info("output: %s | sha256: %s", output_path, output_sha256)

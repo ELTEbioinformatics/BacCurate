@@ -12,6 +12,7 @@ from baccurate.preparation import atb
 from baccurate.preparation.cli import main
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import NA
 
@@ -75,7 +76,7 @@ def test_build_normalizes_every_species_call_and_records_the_snapshot(
     assert SnapshotManifest.load(tmp_path / "atb.yaml") == SnapshotManifest(
         snapshot_id=atb.DEFAULT_SNAPSHOT_ID,
         provider="AllTheBacteria",
-        url=atb.DEFAULT_URL,
+        url=SNAPSHOTS["atb"].url,
         retrieved_on=date(2026, 1, 2),
         snapshot_as_of=None,
         file=SnapshotFile(name="species_calls.tsv.gz", sha256=sha256_file(input_path)),
