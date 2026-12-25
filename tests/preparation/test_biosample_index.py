@@ -264,7 +264,7 @@ def test_cli_keeps_the_previous_index_when_manifests_disagree(
     assert expected_log in (out / "prepare_index.log").read_text(encoding="utf-8")
 
 
-def test_prepare_reports_missing_prerequisites_together(
+def test_cli_reports_missing_prerequisites_together(
     tmp_path: Path, setup_inputs: Callable[..., dict[str, Any]]
 ) -> None:
     inputs = setup_inputs()
@@ -281,19 +281,19 @@ def test_prepare_reports_missing_prerequisites_together(
     for path in missing:
         path.unlink()
 
-    assert biosample_index.prepare(**inputs) == 1
+    assert main(_cli_args(inputs)) == 1
 
     log_text = (tmp_path / "out" / "prepare_index.log").read_text(encoding="utf-8")
     reported = log_text.partition("missing prerequisites: ")[2].strip().split(", ")
     assert sorted(reported) == sorted(map(str, missing))
 
 
-def test_prepare_logs_input_digests_and_writes_portable_provenance(
+def test_cli_logs_input_digests_and_writes_portable_provenance(
     tmp_path: Path, setup_inputs: Callable[..., dict[str, Any]]
 ) -> None:
     inputs = setup_inputs()
 
-    assert biosample_index.prepare(**inputs) == 0
+    assert main(_cli_args(inputs)) == 0
 
     def digest(name: str) -> FileDigest:
         return FileDigest(name=name, sha256=sha256_file(tmp_path / name))
@@ -330,7 +330,7 @@ def test_prepare_logs_input_digests_and_writes_portable_provenance(
     assert all(provenance.manifests[role].manifest_sha256 in log_text for role in MANIFEST_ROLES)
 
 
-def test_prepare_hashes_each_scope_input_once(
+def test_cli_hashes_each_scope_input_once(
     setup_inputs: Callable[..., dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -344,7 +344,7 @@ def test_prepare_hashes_each_scope_input_once(
 
     monkeypatch.setattr(hashlib, "file_digest", count_file_digest)
 
-    assert biosample_index.prepare(**inputs) == 0
+    assert main(_cli_args(inputs)) == 0
 
     scope_inputs = inputs["scope_inputs"]
     scope_paths = [
@@ -356,7 +356,7 @@ def test_prepare_hashes_each_scope_input_once(
     assert {path: hashed[path] for path in scope_paths} == dict.fromkeys(scope_paths, 1)
 
 
-def test_prepare_rolls_back_index_and_provenance_when_provenance_write_fails(
+def test_cli_rolls_back_index_and_provenance_when_provenance_write_fails(
     tmp_path: Path,
     setup_inputs: Callable[..., dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
@@ -373,7 +373,7 @@ def test_prepare_rolls_back_index_and_provenance_when_provenance_write_fails(
 
     monkeypatch.setattr(BiosampleIndexProvenance, "write", _fail_write)
 
-    assert biosample_index.prepare(**inputs) == 1
+    assert main(_cli_args(inputs)) == 1
 
     assert inputs["output_path"].read_bytes() == b"previous-index"
     assert provenance_path.read_bytes() == b"previous-provenance"

@@ -6,17 +6,16 @@ import csv
 import logging
 import math
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import date
 from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
 from typing import NamedTuple
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
 from baccurate.adapters.staging import staged_outputs
 from baccurate.adapters.tsv import iter_tsv_rows
-from baccurate.preparation.inputs import require_files
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotFile
 
@@ -147,11 +146,16 @@ def build(
     assembly_summary_path: Path,
     output_path: Path,
     manifest_path: Path,
-    retrieved_on: date,
+    retrieved_on: date | None = None,
 ) -> None:
-    """Write the ANI species table and snapshot manifest, or neither."""
+    """Write the ANI species table and snapshot manifest, or neither.
+
+    Defaults retrieved_on to the latest UTC modification date of the ANI files.
+    """
     if output_path.suffix != ".gz":
         raise ValueError(f"{output_path}: output path must end with .gz")
+    require_files(report_path, thresholds_path, assembly_summary_path)
+    retrieved_on = retrieved_on or latest_mtime_date(report_path, thresholds_path)
     sha256_by_path = {
         path: sha256_file(path) for path in (report_path, thresholds_path, assembly_summary_path)
     }
@@ -189,40 +193,6 @@ def build(
         ).write(stage(manifest_path))
     log.info("output: %s | sha256: %s", output_path, output_sha256)
     log.info("manifest: %s", manifest_path)
-
-
-def prepare(
-    *,
-    report_path: Path,
-    thresholds_path: Path,
-    assembly_summary_path: Path,
-    output_path: Path,
-    manifest_path: Path,
-    log_dir: Path | None = None,
-    retrieved_on: date | None = None,
-) -> int:
-    """Run build with file logging. Defaults retrieved_on to the latest ANI file mtime (UTC)."""
-    log_dir = log_dir or output_path.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_ani.log"):
-        try:
-            require_files(report_path, thresholds_path, assembly_summary_path)
-            build(
-                report_path=report_path,
-                thresholds_path=thresholds_path,
-                assembly_summary_path=assembly_summary_path,
-                output_path=output_path,
-                manifest_path=manifest_path,
-                retrieved_on=retrieved_on
-                or max(
-                    datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
-                    for path in (report_path, thresholds_path)
-                ),
-            )
-        except (OSError, ValueError) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0
 
 
 def load_ani_species(

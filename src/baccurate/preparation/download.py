@@ -24,13 +24,12 @@ from baccurate.paths import (
 from baccurate.preparation import (
     ani,
     atb,
-    bioproject,
     biosample,
     orchestrator,
     sequence_accessions,
-    taxonomy,
 )
 from baccurate.preparation.orchestrator import PreparationPaths
+from baccurate.preparation.record_snapshot import BIOPROJECT_DEFAULT_URL, TAXONOMY_DEFAULT_URL
 
 CHUNK_SIZE = 256 * 1024
 DEFAULT_TIMEOUT = httpx.Timeout(connect=30.0, read=60.0, write=30.0, pool=30.0)
@@ -100,7 +99,7 @@ def build_specs(paths: PreparationPaths | None = None) -> dict[str, SnapshotSpec
         ),
         "bioproject": FileSnapshot(
             name="bioproject",
-            url=f"{bioproject.DEFAULT_URL}{DEFAULT_BIOPROJECT_SNAPSHOT_PATH.name}",
+            url=f"{BIOPROJECT_DEFAULT_URL}{DEFAULT_BIOPROJECT_SNAPSHOT_PATH.name}",
             destination=active_paths.bioproject_snapshot,
         ),
         "atb": FileSnapshot(
@@ -133,7 +132,7 @@ def build_specs(paths: PreparationPaths | None = None) -> dict[str, SnapshotSpec
         ),
         "taxonomy": ArchiveSnapshot(
             name="taxonomy",
-            url=f"{taxonomy.DEFAULT_URL}taxdmp.zip",
+            url=f"{TAXONOMY_DEFAULT_URL}taxdmp.zip",
             members=(
                 ("nodes.dmp", active_paths.nodes_dmp),
                 ("names.dmp", active_paths.names_dmp),

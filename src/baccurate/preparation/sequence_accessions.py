@@ -8,15 +8,13 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
 from baccurate.adapters.staging import staged_outputs
 from baccurate.bioproject_accession import well_formed_bioproject_accession
 from baccurate.preparation.ani import MISSING_REPORT_VALUES
-from baccurate.preparation.inputs import require_files
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
@@ -279,7 +277,7 @@ def _write_report_outputs(
     output_dir: Path,
     biosample_accessions: set[str],
 ) -> None:
-    retrieved_on = datetime.fromtimestamp(snapshot_path.stat().st_mtime, UTC).date()
+    retrieved_on = latest_mtime_date(snapshot_path)
     log.info("%s retrieved_on: %s", report.label, retrieved_on)
     result = report.filter_report(
         snapshot_path, biosample_accessions, report.bioproject_table is not None
@@ -332,30 +330,3 @@ def build(
         _write_report_outputs(
             BULK_REPORTS[key], snapshot_path, manifest_paths[key], output_dir, biosample_accessions
         )
-
-
-def prepare(
-    *,
-    snapshot_paths: Mapping[str, Path],
-    manifest_paths: Mapping[str, Path],
-    id_lists_dir: Path,
-    scope_inputs: ScopeInputs,
-    output_dir: Path,
-    log_dir: Path | None = None,
-) -> int:
-    """Run build with a log beside output_dir and return the exit status."""
-    log_dir = log_dir or output_dir.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_accessions.log"):
-        try:
-            build(
-                snapshot_paths=snapshot_paths,
-                manifest_paths=manifest_paths,
-                id_lists_dir=id_lists_dir,
-                scope_inputs=scope_inputs,
-                output_dir=output_dir,
-            )
-        except (OSError, ValueError) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0

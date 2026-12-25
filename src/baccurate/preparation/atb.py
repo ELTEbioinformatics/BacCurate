@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import logging
-import zlib
 from collections.abc import Collection
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
 from baccurate.adapters.staging import staged_outputs
 from baccurate.adapters.tsv import iter_tsv_rows
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.taxon_registry.registry import TaxonRegistry
@@ -86,13 +85,18 @@ def build(
     input_path: Path,
     output_path: Path,
     manifest_path: Path,
-    retrieved_on: date,
+    retrieved_on: date | None = None,
     snapshot_id: str = DEFAULT_SNAPSHOT_ID,
     url: str = DEFAULT_URL,
 ) -> None:
-    """Write the ATB metadata table and snapshot manifest, or neither."""
+    """Write the ATB metadata table and snapshot manifest, or neither.
+
+    Defaults retrieved_on to the UTC date of the input's modification time.
+    """
     if output_path.suffix != ".gz":
         raise ValueError(f"{output_path}: output path must end with .gz")
+    require_files(input_path)
+    retrieved_on = retrieved_on or latest_mtime_date(input_path)
     input_sha256 = sha256_file(input_path)
     log.info("input: %s | sha256: %s", input_path, input_sha256)
     log.info("retrieved_on: %s", retrieved_on)
@@ -118,39 +122,6 @@ def build(
         ).write(stage(manifest_path))
     log.info("output: %s | sha256: %s", output_path, output_sha256)
     log.info("manifest: %s", manifest_path)
-
-
-def prepare(
-    *,
-    input_path: Path,
-    output_path: Path,
-    manifest_path: Path,
-    log_dir: Path | None = None,
-    retrieved_on: date | None = None,
-    snapshot_id: str = DEFAULT_SNAPSHOT_ID,
-    url: str = DEFAULT_URL,
-) -> int:
-    """Run build with a log next to the output and return the exit status.
-
-    retrieved_on defaults to the UTC date of the input's modification time.
-    """
-    log_dir = log_dir or output_path.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_atb.log"):
-        try:
-            build(
-                input_path=input_path,
-                output_path=output_path,
-                manifest_path=manifest_path,
-                retrieved_on=retrieved_on
-                or datetime.fromtimestamp(input_path.stat().st_mtime, UTC).date(),
-                snapshot_id=snapshot_id,
-                url=url,
-            )
-        except (OSError, ValueError, EOFError, zlib.error) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0
 
 
 def load_atb_index_data(

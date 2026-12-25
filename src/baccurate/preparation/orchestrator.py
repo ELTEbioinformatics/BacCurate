@@ -39,13 +39,17 @@ from baccurate.paths import (
 from baccurate.preparation import (
     ani,
     atb,
-    bioproject,
     biosample,
     biosample_index,
     sequence_accessions,
-    taxonomy,
+)
+from baccurate.preparation.record_snapshot import (
+    BIOPROJECT_DEFAULT_URL,
+    TAXONOMY_DEFAULT_URL,
+    record_snapshot,
 )
 from baccurate.preparation.scope import ScopeInputs
+from baccurate.preparation.step import run_step
 from baccurate.provenance.biosample_index import provenance_path_for
 
 STEPS: tuple[str, ...] = (
@@ -134,11 +138,10 @@ DEFAULT_PATHS = PreparationPaths()
 class _Step:
     required_files: tuple[Path, ...]
     produced_paths: tuple[Path, ...]
-    run: Callable[[], int]
+    run: Callable[[], None]
 
 
 def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step]:
-    log_dir = paths.log_dir or paths.index_output.parent
     index_provenance = paths.index_provenance or provenance_path_for(paths.index_output)
     id_lists_summary = paths.id_lists_dir / "summary.tsv"
     bulk_snapshots = paths.bulk_report_snapshots()
@@ -167,56 +170,55 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
         "taxonomy": _Step(
             required_files=(paths.nodes_dmp, paths.names_dmp, paths.merged_dmp),
             produced_paths=(paths.taxonomy_manifest,),
-            run=lambda: taxonomy.prepare(
-                nodes_dmp=paths.nodes_dmp,
-                names_dmp=paths.names_dmp,
-                merged_dmp=paths.merged_dmp,
+            run=lambda: record_snapshot(
+                paths=(paths.nodes_dmp, paths.names_dmp, paths.merged_dmp),
                 manifest_path=paths.taxonomy_manifest,
-                log_dir=log_dir,
+                snapshot_id_prefix="ncbi-taxonomy",
+                provider="NCBI Taxonomy",
+                url=TAXONOMY_DEFAULT_URL,
             ),
         ),
         "atb": _Step(
             required_files=(paths.atb_snapshot,),
             produced_paths=(paths.atb_metadata, paths.atb_manifest),
-            run=lambda: atb.prepare(
+            run=lambda: atb.build(
                 input_path=paths.atb_snapshot,
                 output_path=paths.atb_metadata,
                 manifest_path=paths.atb_manifest,
-                log_dir=log_dir,
             ),
         ),
         "ani": _Step(
             required_files=(paths.ani_report, paths.ani_thresholds, paths.genbank_snapshot),
             produced_paths=(paths.ani_species_table, paths.ani_manifest),
-            run=lambda: ani.prepare(
+            run=lambda: ani.build(
                 report_path=paths.ani_report,
                 thresholds_path=paths.ani_thresholds,
                 assembly_summary_path=paths.genbank_snapshot,
                 output_path=paths.ani_species_table,
                 manifest_path=paths.ani_manifest,
-                log_dir=log_dir,
             ),
         ),
         "biosample": _Step(
             required_files=tuple(biosample_required),
             produced_paths=tuple(biosample_produced),
-            run=lambda: biosample.prepare(
+            run=lambda: biosample.build(
                 dump_path=paths.biosample_dump,
                 scope_inputs=paths.scope_inputs(),
                 id_lists_dir=paths.id_lists_dir,
                 subset_path=None if no_subset else paths.biosample_subset,
                 manifest_path=paths.biosample_manifest,
                 dump_manifest_path=paths.biosample_dump_manifest,
-                log_dir=log_dir,
             ),
         ),
         "bioproject": _Step(
             required_files=(paths.bioproject_snapshot,),
             produced_paths=(paths.bioproject_manifest,),
-            run=lambda: bioproject.prepare(
-                snapshot_path=paths.bioproject_snapshot,
+            run=lambda: record_snapshot(
+                paths=(paths.bioproject_snapshot,),
                 manifest_path=paths.bioproject_manifest,
-                log_dir=log_dir,
+                snapshot_id_prefix="ncbi-bioproject",
+                provider="NCBI BioProject",
+                url=BIOPROJECT_DEFAULT_URL,
             ),
         ),
         "accessions": _Step(
@@ -229,13 +231,12 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 *bulk_snapshots.values(),
             ),
             produced_paths=(*bulk_manifests.values(), *accession_outputs),
-            run=lambda: sequence_accessions.prepare(
+            run=lambda: sequence_accessions.build(
                 snapshot_paths=bulk_snapshots,
                 manifest_paths=bulk_manifests,
                 id_lists_dir=paths.id_lists_dir,
                 scope_inputs=paths.scope_inputs(),
                 output_dir=paths.sequence_accessions_dir,
-                log_dir=log_dir,
             ),
         ),
         "index": _Step(
@@ -249,14 +250,13 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 *index_intermediates,
             ),
             produced_paths=(paths.index_output, index_provenance),
-            run=lambda: biosample_index.prepare(
+            run=lambda: biosample_index.build(
                 id_lists_dir=paths.id_lists_dir,
                 scope_inputs=paths.scope_inputs(),
                 sequence_accessions_dir=paths.sequence_accessions_dir,
                 output_path=paths.index_output,
                 manifest_paths=index_manifests,
                 provenance_path=index_provenance,
-                log_dir=log_dir,
             ),
         ),
     }
@@ -309,8 +309,9 @@ def prepare_all(
         for step_name, path in missing:
             print(f"error: missing prerequisite for {step_name}: {path}", file=sys.stderr)
         return 1
+    log_dir = active_paths.log_dir or active_paths.index_output.parent
     for step_name in selected_steps:
-        exit_code = steps[step_name].run()
+        exit_code = run_step(log_dir / f"prepare_{step_name}.log", steps[step_name].run)
         if exit_code != 0:
             return exit_code
     return 0

@@ -12,12 +12,10 @@ from baccurate import paths as default_paths
 from baccurate.preparation import (
     ani,
     atb,
-    bioproject,
     biosample,
     download,
     orchestrator,
     sequence_accessions,
-    taxonomy,
 )
 from baccurate.preparation.cli import main
 from baccurate.preparation.download import (
@@ -28,6 +26,7 @@ from baccurate.preparation.download import (
     download_snapshots,
 )
 from baccurate.preparation.orchestrator import PreparationPaths
+from baccurate.preparation.record_snapshot import BIOPROJECT_DEFAULT_URL, TAXONOMY_DEFAULT_URL
 
 
 def _make_taxdmp_zip(members: dict[str, bytes], *, compression: int = zipfile.ZIP_STORED) -> bytes:
@@ -70,7 +69,7 @@ def test_default_specs_map_every_snapshot_to_canonical_urls_and_paths() -> None:
         ),
         "bioproject": FileSnapshot(
             name="bioproject",
-            url=f"{bioproject.DEFAULT_URL}{default_paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH.name}",
+            url=f"{BIOPROJECT_DEFAULT_URL}{default_paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH.name}",
             destination=default_paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
         ),
         "atb": FileSnapshot(
@@ -106,7 +105,7 @@ def test_default_specs_map_every_snapshot_to_canonical_urls_and_paths() -> None:
         ),
         "taxonomy": ArchiveSnapshot(
             name="taxonomy",
-            url=f"{taxonomy.DEFAULT_URL}taxdmp.zip",
+            url=f"{TAXONOMY_DEFAULT_URL}taxdmp.zip",
             members=(
                 ("nodes.dmp", default_paths.DEFAULT_NODES_DMP),
                 ("names.dmp", default_paths.DEFAULT_NAMES_DMP),

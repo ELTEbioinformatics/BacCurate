@@ -5,19 +5,17 @@ from __future__ import annotations
 import gzip
 import hashlib
 import logging
-import zlib
 from contextlib import ExitStack
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
 from lxml import etree
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
 from baccurate.adapters.staging import staged_outputs
 from baccurate.adapters.xml_elements import iter_xml_elements
-from baccurate.preparation.inputs import require_files
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, load_scope
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
@@ -140,7 +138,7 @@ def build(
     subset_path: Path | None,
     manifest_path: Path,
     dump_manifest_path: Path,
-    retrieved_on: date | None,
+    retrieved_on: date | None = None,
 ) -> None:
     """Build ID lists, manifests, and optional subset.
 
@@ -152,7 +150,7 @@ def build(
         () if subset_path is None else (scope_inputs.ani_path, scope_inputs.atb_path)
     )
     require_files(dump_path, scope_inputs.nodes_dmp, *genome_result_paths)
-    retrieved_on = retrieved_on or datetime.fromtimestamp(dump_path.stat().st_mtime, UTC).date()
+    retrieved_on = retrieved_on or latest_mtime_date(dump_path)
     log.info("dump: %s (%d bytes)", dump_path, dump_path.stat().st_size)
     taxids_of = {
         key: " ".join(map(str, taxon.taxids))
@@ -200,34 +198,3 @@ def build(
             log.info("subset: %s | sha256: %s", subset_path, subset_sha256)
             log.info("manifest: %s", manifest_path)
     log.info("per-taxon-key rows: %s", counts)
-
-
-def prepare(
-    *,
-    dump_path: Path,
-    scope_inputs: ScopeInputs,
-    id_lists_dir: Path,
-    subset_path: Path | None,
-    manifest_path: Path,
-    dump_manifest_path: Path,
-    log_dir: Path | None = None,
-    retrieved_on: date | None = None,
-) -> int:
-    """Run build with a log beside id_lists_dir and return the exit status."""
-    log_dir = log_dir or id_lists_dir.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_biosample.log"):
-        try:
-            build(
-                dump_path=dump_path,
-                scope_inputs=scope_inputs,
-                id_lists_dir=id_lists_dir,
-                subset_path=subset_path,
-                manifest_path=manifest_path,
-                dump_manifest_path=dump_manifest_path,
-                retrieved_on=retrieved_on,
-            )
-        except (OSError, ValueError, EOFError, zlib.error, etree.XMLSyntaxError) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0

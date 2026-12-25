@@ -10,15 +10,19 @@ from pathlib import Path
 from baccurate.preparation import (
     ani,
     atb,
-    bioproject,
     biosample,
     biosample_index,
     download,
     orchestrator,
     sequence_accessions,
-    taxonomy,
+)
+from baccurate.preparation.record_snapshot import (
+    BIOPROJECT_DEFAULT_URL,
+    TAXONOMY_DEFAULT_URL,
+    record_snapshot,
 )
 from baccurate.preparation.scope import ScopeInputs
+from baccurate.preparation.step import run_step
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -107,7 +111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the latest UTC modification date across the .dmp files",
     )
-    taxonomy_parser.add_argument("--url", default=taxonomy.DEFAULT_URL)
+    taxonomy_parser.add_argument("--url", default=TAXONOMY_DEFAULT_URL)
     atb_parser = steps.add_parser(
         "atb",
         help="build the ATB metadata table and its snapshot manifest",
@@ -251,7 +255,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=date.fromisoformat,
         help="YYYY-MM-DD; defaults to the UTC date of the input's modification time",
     )
-    bioproject_parser.add_argument("--url", default=bioproject.DEFAULT_URL)
+    bioproject_parser.add_argument("--url", default=BIOPROJECT_DEFAULT_URL)
     accessions_parser = steps.add_parser(
         "accessions",
         help="filter the SRA, GenBank, and RefSeq bulk reports to the BioSample accessions",
@@ -358,80 +362,104 @@ def main(argv: Sequence[str] | None = None) -> int:
             no_subset=args.no_subset,
         )
     if args.step == "taxonomy":
-        return taxonomy.prepare(
-            nodes_dmp=args.nodes_dmp,
-            names_dmp=args.names_dmp,
-            merged_dmp=args.merged_dmp,
-            manifest_path=args.manifest_path,
-            log_dir=args.log_dir,
-            retrieved_on=args.retrieved_on,
-            url=args.url,
+        return run_step(
+            args.log_dir / "prepare_taxonomy.log",
+            lambda: record_snapshot(
+                paths=(args.nodes_dmp, args.names_dmp, args.merged_dmp),
+                manifest_path=args.manifest_path,
+                snapshot_id_prefix="ncbi-taxonomy",
+                provider="NCBI Taxonomy",
+                url=args.url,
+                retrieved_on=args.retrieved_on,
+            ),
         )
     if args.step == "index":
-        return biosample_index.prepare(
-            id_lists_dir=args.id_lists_dir,
-            scope_inputs=ScopeInputs(
-                ani_path=args.ani,
-                atb_path=args.atb,
-                nodes_dmp=args.nodes_dmp,
-                merged_dmp=args.merged_dmp,
-                taxa_yaml_path=args.taxa_yaml,
+        return run_step(
+            args.output.parent / "prepare_index.log",
+            lambda: biosample_index.build(
+                id_lists_dir=args.id_lists_dir,
+                scope_inputs=ScopeInputs(
+                    ani_path=args.ani,
+                    atb_path=args.atb,
+                    nodes_dmp=args.nodes_dmp,
+                    merged_dmp=args.merged_dmp,
+                    taxa_yaml_path=args.taxa_yaml,
+                ),
+                sequence_accessions_dir=args.sequence_accessions_dir,
+                output_path=args.output,
+                manifest_paths={
+                    key: getattr(args, f"{key}_manifest_path") for key in index_manifests
+                },
+                provenance_path=args.provenance_path,
             ),
-            sequence_accessions_dir=args.sequence_accessions_dir,
-            output_path=args.output,
-            manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in index_manifests},
-            provenance_path=args.provenance_path,
         )
     if args.step == "accessions":
-        return sequence_accessions.prepare(
-            snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},
-            manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in args.reports},
-            id_lists_dir=args.id_lists_dir,
-            scope_inputs=ScopeInputs(
-                ani_path=args.ani,
-                atb_path=args.atb,
-                nodes_dmp=args.nodes_dmp,
-                merged_dmp=args.merged_dmp,
+        return run_step(
+            args.output_dir.parent / "prepare_accessions.log",
+            lambda: sequence_accessions.build(
+                snapshot_paths={key: getattr(args, f"{key}_snapshot") for key in args.reports},
+                manifest_paths={key: getattr(args, f"{key}_manifest_path") for key in args.reports},
+                id_lists_dir=args.id_lists_dir,
+                scope_inputs=ScopeInputs(
+                    ani_path=args.ani,
+                    atb_path=args.atb,
+                    nodes_dmp=args.nodes_dmp,
+                    merged_dmp=args.merged_dmp,
+                ),
+                output_dir=args.output_dir,
             ),
-            output_dir=args.output_dir,
         )
     if args.step == "bioproject":
-        return bioproject.prepare(
-            snapshot_path=args.input,
-            manifest_path=args.manifest_path,
-            log_dir=args.log_dir,
-            retrieved_on=args.retrieved_on,
-            url=args.url,
+        log_dir = args.log_dir or args.input.parent
+        return run_step(
+            log_dir / "prepare_bioproject.log",
+            lambda: record_snapshot(
+                paths=(args.input,),
+                manifest_path=args.manifest_path,
+                snapshot_id_prefix="ncbi-bioproject",
+                provider="NCBI BioProject",
+                url=args.url,
+                retrieved_on=args.retrieved_on,
+            ),
         )
     if args.step == "ani":
-        return ani.prepare(
-            report_path=args.report,
-            thresholds_path=args.thresholds,
-            assembly_summary_path=args.assembly_summary,
+        return run_step(
+            args.output.parent / "prepare_ani.log",
+            lambda: ani.build(
+                report_path=args.report,
+                thresholds_path=args.thresholds,
+                assembly_summary_path=args.assembly_summary,
+                output_path=args.output,
+                manifest_path=args.manifest_path,
+                retrieved_on=args.retrieved_on,
+            ),
+        )
+    if args.step == "biosample":
+        return run_step(
+            args.id_lists_dir.parent / "prepare_biosample.log",
+            lambda: biosample.build(
+                dump_path=args.dump,
+                scope_inputs=ScopeInputs(
+                    ani_path=args.ani,
+                    atb_path=args.atb,
+                    nodes_dmp=args.nodes_dmp,
+                    merged_dmp=args.merged_dmp,
+                ),
+                id_lists_dir=args.id_lists_dir,
+                subset_path=None if args.no_subset else args.subset,
+                manifest_path=args.manifest_path,
+                dump_manifest_path=args.dump_manifest_path,
+                retrieved_on=args.retrieved_on,
+            ),
+        )
+    return run_step(
+        args.output.parent / "prepare_atb.log",
+        lambda: atb.build(
+            input_path=args.input,
             output_path=args.output,
             manifest_path=args.manifest_path,
             retrieved_on=args.retrieved_on,
-        )
-    if args.step == "biosample":
-        return biosample.prepare(
-            dump_path=args.dump,
-            scope_inputs=ScopeInputs(
-                ani_path=args.ani,
-                atb_path=args.atb,
-                nodes_dmp=args.nodes_dmp,
-                merged_dmp=args.merged_dmp,
-            ),
-            id_lists_dir=args.id_lists_dir,
-            subset_path=None if args.no_subset else args.subset,
-            manifest_path=args.manifest_path,
-            dump_manifest_path=args.dump_manifest_path,
-            retrieved_on=args.retrieved_on,
-        )
-    return atb.prepare(
-        input_path=args.input,
-        output_path=args.output,
-        manifest_path=args.manifest_path,
-        retrieved_on=args.retrieved_on,
-        snapshot_id=args.snapshot_id,
-        url=args.url,
+            snapshot_id=args.snapshot_id,
+            url=args.url,
+        ),
     )
