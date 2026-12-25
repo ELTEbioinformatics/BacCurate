@@ -76,7 +76,6 @@ def test_run_config_loads_required_selection_config() -> None:
         extraction_required=True,
     )
 
-    assert config.taxon_registry is registry
     assert config.selection_config is not None
     assert config.selection_config.schema_version == 4
     with pytest.raises(AttributeError):
@@ -96,7 +95,6 @@ def test_run_config_does_not_load_selection_config_for_reused_extracted_metadata
         extraction_required=False,
     )
 
-    assert config.taxon_registry is registry
     assert config.selection_config is None
 
 

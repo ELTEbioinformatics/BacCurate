@@ -4,9 +4,9 @@ import logging
 from collections.abc import Sequence
 from time import monotonic
 
+from baccurate import paths
 from baccurate.adapters.progress import progress_context
 from baccurate.extraction import run_extraction
-from baccurate.paths import DEFAULT_BIOPROJECT_SNAPSHOT_PATH
 from baccurate.run.dataset_builder import DatasetBuilder, DatasetBuildRequest
 from baccurate.run.invocation import resolve_invocation
 from baccurate.run.logging import LIFECYCLE_LOGGER_NAME, configure_run_logging
@@ -63,25 +63,25 @@ def main(
 
     try:
         with progress_context(disable=invocation.disable_progress):
-            if invocation.selection_config is not None:
+            if invocation.config.selection_config is not None:
                 run_report.transition(RunPhase.EXTRACTION)
                 run_report.begin_performed_extraction(
-                    biosample_input_path=invocation.biosample_input_path,
-                    bioproject_input_path=DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
+                    biosample_input_path=paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
+                    bioproject_input_path=paths.DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
                     extracted_metadata_path=invocation.extracted_metadata_path,
-                    biosample_manifest_path=invocation.biosample_manifest_path,
-                    bioproject_manifest_path=invocation.bioproject_manifest_path,
+                    biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
+                    bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
                 )
                 extraction_started = monotonic()
                 logger.info(
                     "Extraction started: input=%s output=%s",
-                    invocation.biosample_input_path,
+                    paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
                     invocation.extracted_metadata_path,
                 )
                 extraction_report = run_extraction(
                     output_path=invocation.extracted_metadata_path,
-                    selection_config=invocation.selection_config,
-                    index_path=invocation.index_path,
+                    selection_config=invocation.config.selection_config,
+                    index_path=paths.DEFAULT_INDEX_TSV,
                     names=invocation.extraction_taxon_keys,
                     taxon_registry=invocation.registry,
                     nodes_dmp=invocation.nodes_dmp,
@@ -98,8 +98,8 @@ def main(
                 run_report.record_reused_extraction(
                     extracted_metadata_path=invocation.extracted_metadata_path,
                     taxon_registry=invocation.registry,
-                    biosample_manifest_path=invocation.biosample_manifest_path,
-                    bioproject_manifest_path=invocation.bioproject_manifest_path,
+                    biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
+                    bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
                 )
                 run_report.transition(RunPhase.DATASET_STREAMING)
                 logger.info("Using extracted metadata from: %s", invocation.extracted_metadata_path)
@@ -107,8 +107,8 @@ def main(
             logger.info("Streaming started")
             request = DatasetBuildRequest(
                 extracted_metadata=invocation.extracted_metadata_path,
-                biosample_manifest_path=invocation.biosample_manifest_path,
-                bioproject_manifest_path=invocation.bioproject_manifest_path,
+                biosample_manifest_path=paths.DEFAULT_BIOSAMPLE_MANIFEST_PATH,
+                bioproject_manifest_path=paths.DEFAULT_BIOPROJECT_MANIFEST_PATH,
                 requested_taxa=tuple(invocation.taxon_keys),
                 requested_targets=invocation.active_targets,
                 final_destination=invocation.outputs.dataset,

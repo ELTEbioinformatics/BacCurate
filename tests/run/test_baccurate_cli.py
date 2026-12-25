@@ -464,18 +464,12 @@ def test_pipeline_cli_forwards_taxonomy_dumps_to_extraction_and_compares_taxa(
     )
     monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", tmp_path / "missing_default_merged.dmp")
     monkeypatch.setattr(
-        invocation_module, "DEFAULT_BIOSAMPLE_SNAPSHOT_PATH", snapshots.biosample_snapshot_path
-    )
-    monkeypatch.setattr(
         invocation_module, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path
     )
     monkeypatch.setattr(
         invocation_module, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
     )
-    monkeypatch.setattr(invocation_module, "DEFAULT_INDEX_TSV", prepared_index)
-    monkeypatch.setattr(
-        main_module, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
-    )
+    monkeypatch.setattr(paths, "DEFAULT_INDEX_TSV", prepared_index)
 
     pipeline_cli(
         [

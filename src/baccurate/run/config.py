@@ -28,7 +28,6 @@ class RunConfig:
     does not evaluate.
     """
 
-    taxon_registry: TaxonRegistry
     selection_config: SelectionConfig | None
     host_config: HostConfig | None
     location_config: LocationConfig | None
@@ -52,7 +51,6 @@ def load_run_config(
     targets = tuple(StandardizationTarget(target) for target in requested_standardization_targets)
     required_configs = run_config_slots(targets, extraction_required=extraction_required)
     return RunConfig(
-        taxon_registry=taxon_registry,
         selection_config=(
             SelectionConfig.load(configuration_root / CONFIG_FILENAMES[ConfigSlot.SELECTION])
             if ConfigSlot.SELECTION in required_configs
