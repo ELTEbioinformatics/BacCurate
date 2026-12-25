@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
+from pydantic import BaseModel, ValidationError
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 
@@ -49,3 +50,20 @@ def load_config_mapping(path: Path | str) -> Mapping[object, object]:
     if not isinstance(value, Mapping):
         raise _configuration_error(source, "<root>", "must be a YAML mapping")
     return value
+
+
+def _format_config_key(key_path: tuple[str | int, ...]) -> str:
+    parts = [str(part) for part in key_path if part != "[key]"]
+    return ".".join(parts) if parts else "<root>"
+
+
+def load_config_model[M: BaseModel](path: Path | str, model: type[M]) -> M:
+    """Load a YAML config into a pydantic model, wrapping validation errors as ConfigError."""
+    config_path = Path(path)
+    mapping = load_config_mapping(config_path)
+    try:
+        return model.model_validate(mapping)
+    except ValidationError as error:
+        first = error.errors()[0]
+        config_key = _format_config_key(first["loc"])
+        raise _configuration_error(config_path, config_key, first["msg"]) from error

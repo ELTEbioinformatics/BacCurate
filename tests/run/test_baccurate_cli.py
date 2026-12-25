@@ -13,7 +13,6 @@ import baccurate.run.main as main_module
 from baccurate import paths
 from baccurate import snapshots as snapshot_registry
 from baccurate.adapters.config_yaml import ConfigError
-from baccurate.extraction.selection import SelectionConfigError
 from baccurate.extraction.tables import COLUMNS
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
@@ -166,7 +165,7 @@ def test_pipeline_cli_validates_required_selection_before_output_initialization(
     output_dir = tmp_path / "runs"
     _guard_run_resources(monkeypatch)
 
-    with pytest.raises(SelectionConfigError) as error:
+    with pytest.raises(ConfigError) as error:
         pipeline_cli(
             [
                 "ecoli",
