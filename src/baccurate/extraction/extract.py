@@ -12,10 +12,15 @@ from pathlib import Path
 
 from baccurate import paths
 from baccurate.extraction.bioproject import resolve_bioproject_accessions
-from baccurate.extraction.io import InclusionRoute, TaxonAssignment, load_taxon_map
+from baccurate.extraction.io import (
+    TaxonAssignment,
+    TaxonSource,
+    load_taxon_assignments,
+)
 from baccurate.extraction.manual_review import ReviewWorklists
 from baccurate.extraction.selection import SelectionConfig
 from baccurate.extraction.tables import COLUMNS, INTERMEDIATE_COLUMNS, extracted_metadata_row
+from baccurate.extraction.taxonomy import RegisteredTaxonomy, TaxonMatch
 from baccurate.extraction.xml import BioProjectLink, SelectionCounters, process_biosample_xml
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
@@ -33,7 +38,7 @@ PROJECT_ROUTES = ("xml only", "xml plus runs", "runs only", "genbank fallback", 
 
 @dataclass(frozen=True, slots=True)
 class ExtractionReport:
-    """Provenance and selection counts for one extraction."""
+    """``dropped_unlisted_count`` spans the snapshot; dropped records have no registered taxon."""
 
     prepared_input_paths: tuple[Path, ...]
     extracted_metadata_path: Path
@@ -47,7 +52,10 @@ class ExtractionReport:
     bioproject_snapshot_id: str
     metadata_reference_date: date
     extracted_metadata_provenance_path: Path
-    inclusion_route_counts: dict[InclusionRoute, int] = field(default_factory=dict)
+    dropped_unlisted_count: int = 0
+    taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = field(
+        default_factory=Counter
+    )
 
 
 def run_extraction(
@@ -57,6 +65,9 @@ def run_extraction(
     *,
     selection_config: SelectionConfig,
     taxon_registry: TaxonRegistry | None = None,
+    nodes_dmp: Path | None = None,
+    names_dmp: Path | None = None,
+    merged_dmp: Path | None = None,
 ) -> ExtractionReport:
     snapshot_pair = validate_snapshot_pair(
         biosample_snapshot_path=paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
@@ -69,14 +80,28 @@ def run_extraction(
     review_worklists = ReviewWorklists()
 
     registry = taxon_registry or load_taxon_registry()
-    taxon_assignment_by_accession = load_taxon_map(index_path, registry, names)
+    taxonomy = RegisteredTaxonomy.load(
+        nodes_dmp=nodes_dmp or paths.DEFAULT_NODES_DMP,
+        names_dmp=names_dmp or paths.DEFAULT_NAMES_DMP,
+        merged_dmp=merged_dmp,
+        taxon_registry=registry,
+    )
+    taxon_assignment_by_accession, dropped_accessions = load_taxon_assignments(
+        index_path, registry, taxonomy, names
+    )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     provenance_path = provenance_path_for(output_path)
     extracted_record_count = 0
-    inclusion_route_counts: Counter[InclusionRoute] = Counter()
+    dropped_unlisted_count = 0
+    taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
     linked_project_ids: set[str] = set()
     expected_project_accessions: set[str] = set()
+
+    def _count_skipped(accession: str) -> None:
+        nonlocal dropped_unlisted_count
+        if accession in dropped_accessions:
+            dropped_unlisted_count += 1
 
     with tempfile.TemporaryDirectory(
         prefix=f".{output_path.stem}-", dir=output_path.parent
@@ -91,30 +116,36 @@ def run_extraction(
             writer.writerow(INTERMEDIATE_COLUMNS)
             logger.info("Parsing %s...", paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH)
             records = process_biosample_xml(
-                str(paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH), selection_config.evaluate, counters
+                str(paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH),
+                selection_config.evaluate,
+                counters,
+                included_accessions=taxon_assignment_by_accession,
+                on_skipped_accession=_count_skipped,
             )
-            for accession, decisions, bioproject_links, ncbi_organism in records:
-                for decision in decisions:
-                    review_worklists.observe(decision, accession=accession)
-                assignment = taxon_assignment_by_accession.get(accession)
-                if assignment is None:
-                    continue
+            for record in records:
+                for decision in record.decisions:
+                    review_worklists.observe(decision, accession=record.accession)
+                assignment = taxon_assignment_by_accession[record.accession]
+                taxon_match = assignment.taxon_match or taxonomy.compare_unregistered_organism(
+                    record.organism_taxid, assignment.taxon_key
+                )
                 extracted_metadata_values = extracted_metadata_row(
-                    accession=accession,
+                    accession=record.accession,
                     assignment=assignment,
-                    ncbi_organism=ncbi_organism,
-                    bioproject_links=_encode_bioproject_links(bioproject_links),
+                    ncbi_organism=record.organism_name,
+                    taxon_match=taxon_match,
+                    bioproject_links=_encode_bioproject_links(record.bioproject_links),
                     bioproject_accession="",
-                    decisions=decisions,
+                    decisions=record.decisions,
                 )
                 if extracted_metadata_values is not None:
                     writer.writerow(extracted_metadata_values)
                     extracted_record_count += 1
-                    inclusion_route_counts[assignment.inclusion_route] += 1
-                    linked_project_ids.update(link.project_id for link in bioproject_links)
+                    taxon_assignment_counts[assignment.taxon_source, taxon_match] += 1
+                    linked_project_ids.update(link.project_id for link in record.bioproject_links)
                     expected_project_accessions.update(
                         accession
-                        for link in bioproject_links
+                        for link in record.bioproject_links
                         for accession in (link.label, link.submission_id)
                         if accession
                     )
@@ -147,6 +178,10 @@ def run_extraction(
                 "Unreviewed metadata attributes were excluded. See unreviewed_attributes.tsv"
             )
         review_worklists.log_automatic_rejections(logger)
+        logger.info(
+            "Dropped with an unlisted genome result and an unregistered submission: %d",
+            dropped_unlisted_count,
+        )
         logger.info("Selection summary: %s", counters.summary())
 
         os.replace(temporary_output_path, output_path)
@@ -167,10 +202,8 @@ def run_extraction(
         bioproject_snapshot_id=snapshot_pair.bioproject.snapshot_id,
         metadata_reference_date=snapshot_pair.metadata_reference_date,
         extracted_metadata_provenance_path=provenance_path,
-        inclusion_route_counts={
-            route: inclusion_route_counts[route]
-            for route in ("biosample_taxonomy", "allthebacteria")
-        },
+        dropped_unlisted_count=dropped_unlisted_count,
+        taxon_assignment_counts=taxon_assignment_counts,
     )
 
 

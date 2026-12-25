@@ -16,6 +16,7 @@ MANIFEST_ROLES: tuple[str, ...] = (
     "genbank",
     "refseq",
     "atb",
+    "ani",
 )
 
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -56,6 +57,8 @@ class BiosampleIndexInputs(BaseModel):
 
     taxa_yaml_sha256: Sha256Hex
     atb_metadata: FileDigest
+    ani_species_table: FileDigest
+    taxonomy_dumps: tuple[FileDigest, ...]
     id_lists_summary: FileDigest
     id_lists: tuple[FileDigest, ...]
     sequence_accessions: tuple[FileDigest, ...]

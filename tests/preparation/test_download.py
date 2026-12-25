@@ -10,6 +10,7 @@ import pytest
 
 from baccurate import paths as default_paths
 from baccurate.preparation import (
+    ani,
     atb,
     bioproject,
     biosample,
@@ -22,6 +23,7 @@ from baccurate.preparation.cli import main
 from baccurate.preparation.download import (
     ArchiveSnapshot,
     FileSnapshot,
+    MultiFileSnapshot,
     build_specs,
     download_snapshots,
 )
@@ -42,6 +44,8 @@ def tmp_paths(tmp_path: Path) -> PreparationPaths:
     taxonomy_dir = tmp_path / "reference" / "taxonomy"
     return PreparationPaths(
         atb_snapshot=raw / "atb_2025-05" / "species_calls.tsv.gz",
+        ani_report=raw / "ani" / "ANI_report_prokaryotes.txt",
+        ani_thresholds=raw / "ani" / "prokaryote_ANI_species_specific_threshold.txt",
         biosample_dump=raw / "biosample_set.xml.gz",
         bioproject_snapshot=raw / "bioproject.xml.gz",
         genbank_snapshot=raw / "assembly_summary_genbank.txt",
@@ -53,7 +57,7 @@ def tmp_paths(tmp_path: Path) -> PreparationPaths:
     )
 
 
-def test_default_specs_map_all_seven_snapshots_to_canonical_urls_and_paths() -> None:
+def test_default_specs_map_every_snapshot_to_canonical_urls_and_paths() -> None:
     specs = build_specs()
 
     assert tuple(specs) == download.SNAPSHOT_NAMES
@@ -73,6 +77,17 @@ def test_default_specs_map_all_seven_snapshots_to_canonical_urls_and_paths() -> 
             name="atb",
             url=atb.DEFAULT_URL,
             destination=default_paths.DEFAULT_ATB_SNAPSHOT_PATH,
+        ),
+        "ani": MultiFileSnapshot(
+            name="ani",
+            url=ani.DEFAULT_URL,
+            members=(
+                ("ANI_report_prokaryotes.txt", default_paths.DEFAULT_ANI_REPORT_PATH),
+                (
+                    "prokaryote_ANI_species_specific_threshold.txt",
+                    default_paths.DEFAULT_ANI_THRESHOLDS_PATH,
+                ),
+            ),
         ),
         "genbank": FileSnapshot(
             name="genbank",
@@ -101,7 +116,7 @@ def test_default_specs_map_all_seven_snapshots_to_canonical_urls_and_paths() -> 
     }
 
 
-def test_download_all_fetches_seven_snapshots_follows_redirects_and_extracts_taxdmp(
+def test_download_all_fetches_every_snapshot_follows_redirects_and_extracts_taxdmp(
     tmp_paths: PreparationPaths,
 ) -> None:
     specs = build_specs(tmp_paths)
@@ -120,7 +135,10 @@ def test_download_all_fetches_seven_snapshots_follows_redirects_and_extracts_tax
         (atb_cdn_url if name == "atb" else spec.url): expected_files[spec.destination]
         for name, spec in specs.items()
         if isinstance(spec, FileSnapshot)
-    } | {specs["taxonomy"].url: _make_taxdmp_zip(expected_dmp | {"readme.txt": b"ignored\n"})}
+    } | {f"{specs['ani'].url}{name}": name.encode() for name, _ in specs["ani"].members}
+    payloads |= {
+        specs["taxonomy"].url: _make_taxdmp_zip(expected_dmp | {"readme.txt": b"ignored\n"})
+    }
     requested_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -141,6 +159,7 @@ def test_download_all_fetches_seven_snapshots_follows_redirects_and_extracts_tax
     assert atb_cdn_url in requested_urls
     assert {path: path.read_bytes() for path in expected_files} == expected_files
     assert {p.name: p.read_bytes() for p in tmp_paths.nodes_dmp.parent.iterdir()} == expected_dmp
+    assert all(path.read_bytes() == name.encode() for name, path in specs["ani"].members)
 
 
 def test_download_skips_existing_files_by_default_and_overwrites_with_force(
@@ -170,6 +189,24 @@ def test_download_skips_existing_files_by_default_and_overwrites_with_force(
         assert skipped == []
         assert len(requests_made) == 1
         assert tmp_paths.bioproject_snapshot.read_bytes() == b"fresh-bioproject"
+
+
+def test_download_ani_keeps_the_existing_report_unless_forced(
+    tmp_paths: PreparationPaths,
+) -> None:
+    tmp_paths.ani_report.parent.mkdir(parents=True)
+    tmp_paths.ani_report.write_bytes(b"existing")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"fresh")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        for force, expected_report in ((False, b"existing"), (True, b"fresh")):
+            download_snapshots(
+                ["ani"], paths=tmp_paths, force=force, client=client, disable_progress=True
+            )
+            assert tmp_paths.ani_report.read_bytes() == expected_report
+            assert tmp_paths.ani_thresholds.read_bytes() == b"fresh"
 
 
 def test_download_refetches_taxonomy_when_any_dmp_file_is_missing(
@@ -336,6 +373,9 @@ def test_cli_download_forwards_selection_and_force(
     tmp_paths: PreparationPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     specs = build_specs(tmp_paths)
+    request_count = sum(
+        len(spec.members) if isinstance(spec, MultiFileSnapshot) else 1 for spec in specs.values()
+    )
     monkeypatch.setattr(orchestrator, "DEFAULT_PATHS", tmp_paths)
     taxdmp_bytes = _make_taxdmp_zip(
         {"nodes.dmp": b"nodes", "names.dmp": b"names", "merged.dmp": b"merged"}
@@ -361,16 +401,16 @@ def test_cli_download_forwards_selection_and_force(
     assert not tmp_paths.sra_snapshot.exists()
 
     assert main(["download"]) == 0
-    assert len(calls) == 7
+    assert len(calls) == request_count
     assert tmp_paths.sra_snapshot.is_file()
     assert tmp_paths.nodes_dmp.read_bytes() == b"nodes"
 
     assert main(["download"]) == 0
-    assert len(calls) == 7
+    assert len(calls) == request_count
 
     assert main(["download", "--force", "genbank"]) == 0
-    assert len(calls) == 8
-    assert tmp_paths.genbank_snapshot.read_bytes() == b"body-8"
+    assert len(calls) == request_count + 1
+    assert tmp_paths.genbank_snapshot.read_bytes() == f"body-{len(calls)}".encode()
 
 
 def test_cli_download_rejects_unknown_snapshot() -> None:

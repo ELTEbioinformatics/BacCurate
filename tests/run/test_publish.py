@@ -156,3 +156,15 @@ def test_publish_script_overwrites_the_publish_log_of_its_run_directory(
     log_text = (run_dir / "publish.log").read_text(encoding="utf-8")
     assert "stale entry" not in log_text
     assert f"{STEM}.parquet" in log_text
+
+
+def test_publish_unquotes_values_that_appear_late_in_the_dataset(tmp_path: Path) -> None:
+    plain = [[f"SAMN{number}", "blood", *BLANK_SCALARS] for number in range(1, 21_001)]
+    quoted = ["SAMN0", '"""Pus swab"", left"', *BLANK_SCALARS]
+    run_dir = _write_run(
+        tmp_path, ["accession", "iso_val_orig", *publish.SCALAR_TYPES], [*plain, quoted]
+    )
+
+    publish.publish(run_dir)
+
+    assert _jsonl_records(run_dir)[-1]["iso_val_orig"] == ['"Pus swab", left']

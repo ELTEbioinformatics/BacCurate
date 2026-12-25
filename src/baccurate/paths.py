@@ -18,6 +18,7 @@ DEFAULT_SRA_MANIFEST_PATH = SNAPSHOT_MANIFESTS_DIR / "sra.yaml"
 DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH = SNAPSHOT_MANIFESTS_DIR / "genbank_assembly.yaml"
 DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH = SNAPSHOT_MANIFESTS_DIR / "refseq_assembly.yaml"
 DEFAULT_ATB_MANIFEST_PATH = SNAPSHOT_MANIFESTS_DIR / "atb.yaml"
+DEFAULT_ANI_MANIFEST_PATH = SNAPSHOT_MANIFESTS_DIR / "ncbi_ani.yaml"
 
 RAW_DIR = DATA_DIR / "raw"
 CACHE_DIR = DATA_DIR / "cache"
@@ -33,6 +34,11 @@ DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH = RAW_DIR / "assembly_summary_refseq.txt"
 DEFAULT_INDEX_TSV = RAW_DIR / "biosample_index.tsv.gz"
 DEFAULT_ATB_METADATA = RAW_DIR / "atb_2025-05.tsv.gz"
 DEFAULT_ATB_SNAPSHOT_PATH = RAW_DIR / "atb_2025-05" / "species_calls.tsv.gz"
+DEFAULT_ANI_REPORT_PATH = RAW_DIR / "ncbi_ani_2026-12-22" / "ANI_report_prokaryotes.txt"
+DEFAULT_ANI_THRESHOLDS_PATH = (
+    RAW_DIR / "ncbi_ani_2026-12-22" / "prokaryote_ANI_species_specific_threshold.txt"
+)
+DEFAULT_ANI_SPECIES_TABLE = RAW_DIR / "ncbi_ani_2026-12-22.tsv.gz"
 ID_LISTS_DIR = RAW_DIR / "id_lists"
 SEQUENCE_ACCESSIONS_DIR = RAW_DIR / "sequence_accessions"
 

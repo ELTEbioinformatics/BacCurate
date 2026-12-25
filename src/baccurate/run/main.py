@@ -84,6 +84,8 @@ def main(
                     index_path=invocation.index_path,
                     names=invocation.extraction_taxon_keys,
                     taxon_registry=invocation.registry,
+                    nodes_dmp=invocation.nodes_dmp,
+                    names_dmp=invocation.names_dmp,
                 )
                 extraction_elapsed = monotonic() - extraction_started
                 run_report.record_performed_extraction(
@@ -95,6 +97,7 @@ def main(
             else:
                 run_report.record_reused_extraction(
                     extracted_metadata_path=invocation.extracted_metadata_path,
+                    taxon_registry=invocation.registry,
                     biosample_manifest_path=invocation.biosample_manifest_path,
                     bioproject_manifest_path=invocation.bioproject_manifest_path,
                 )

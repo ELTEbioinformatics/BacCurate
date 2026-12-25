@@ -6,7 +6,7 @@ import csv
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,17 +14,16 @@ from pathlib import Path
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
 from baccurate.extraction.bioproject import well_formed_bioproject_accession
-from baccurate.paths import TAXA_YAML
-from baccurate.preparation.atb import load_registered_atb_accessions
+from baccurate.preparation.ani import MISSING_REPORT_VALUES
+from baccurate.preparation.prerequisites import require_files
+from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
 log = logging.getLogger(__name__)
 
 SRA_SUBMISSION_PROJECT_TYPES = frozenset({"RUN", "EXPERIMENT"})
-MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
 
 
 @dataclass(slots=True)
@@ -69,17 +68,13 @@ def _hashed_lines(path: Path, snapshot_digest) -> Iterator[str]:
             yield line.decode("utf-8")
 
 
-def _load_taxon_key_biosample_accessions(directory: Path) -> tuple[set[str], list[Path]]:
+def _load_taxon_key_biosample_accessions(tsv_paths: Iterable[Path]) -> set[str]:
     biosample_accessions: set[str] = set()
-    taxon_key_tsv_paths: list[Path] = []
-    for tsv_path in sorted(directory.glob("*.tsv")):
+    for tsv_path in tsv_paths:
         with tsv_path.open("r", encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream, delimiter="\t")
-            if reader.fieldnames is None or "accession" not in reader.fieldnames:
-                continue
             biosample_accessions.update(row["accession"] for row in reader)
-            taxon_key_tsv_paths.append(tsv_path)
-    return biosample_accessions, taxon_key_tsv_paths
+    return biosample_accessions
 
 
 def _filter_sra(
@@ -263,20 +258,18 @@ def _log_result(report: _BulkReport, snapshot_path: Path, result: _FilterResult)
         )
 
 
-def _load_biosample_scope(
-    id_lists_dir: Path, atb_path: Path, taxon_registry: TaxonRegistry
-) -> set[str]:
+def _load_biosample_scope(id_lists_dir: Path, scope_inputs: ScopeInputs) -> set[str]:
     if not id_lists_dir.is_dir():
         raise FileNotFoundError(f"required input directory not found: {id_lists_dir}")
-    taxon_key_accessions, taxon_key_tsv_paths = _load_taxon_key_biosample_accessions(id_lists_dir)
-    atb_accessions = load_registered_atb_accessions(atb_path, taxon_registry)
-    log.info("ATB metadata: %s | sha256: %s", atb_path, sha256_file(atb_path))
-    log.info("ATB registered BioSample accessions: %d", len(atb_accessions))
+    taxon_key_tsv_paths = find_id_lists(id_lists_dir, scope_inputs.taxon_registry, log).values()
     for tsv_path in taxon_key_tsv_paths:
         log.info("taxon-key TSV: %s | sha256: %s", tsv_path, sha256_file(tsv_path))
-    biosample_accessions = taxon_key_accessions | atb_accessions
-    log.info("BioSample accession filter set: %d", len(biosample_accessions))
-    return biosample_accessions
+    return load_scope(
+        _load_taxon_key_biosample_accessions(taxon_key_tsv_paths),
+        scope_inputs=scope_inputs,
+        closure=build_closure(scope_inputs, log).taxon_key_by_taxid,
+        log=log,
+    ).accessions
 
 
 def _write_report_outputs(
@@ -321,18 +314,20 @@ def build(
     snapshot_paths: Mapping[str, Path],
     manifest_paths: Mapping[str, Path],
     id_lists_dir: Path,
-    atb_path: Path,
+    scope_inputs: ScopeInputs,
     output_dir: Path,
-    taxon_registry: TaxonRegistry,
 ) -> None:
     """Write the intermediates and snapshot manifest of each report in snapshot_paths.
 
     retrieved_on is each snapshot's UTC mtime date.
     """
-    for path in (atb_path, *snapshot_paths.values()):
-        if not path.is_file():
-            raise FileNotFoundError(f"required input not found: {path}")
-    biosample_accessions = _load_biosample_scope(id_lists_dir, atb_path, taxon_registry)
+    require_files(
+        scope_inputs.ani_path,
+        scope_inputs.atb_path,
+        scope_inputs.nodes_dmp,
+        *snapshot_paths.values(),
+    )
+    biosample_accessions = _load_biosample_scope(id_lists_dir, scope_inputs)
     for key, snapshot_path in snapshot_paths.items():
         _write_report_outputs(
             BULK_REPORTS[key], snapshot_path, manifest_paths[key], output_dir, biosample_accessions
@@ -344,10 +339,9 @@ def prepare(
     snapshot_paths: Mapping[str, Path],
     manifest_paths: Mapping[str, Path],
     id_lists_dir: Path,
-    atb_path: Path,
+    scope_inputs: ScopeInputs,
     output_dir: Path,
     log_dir: Path | None = None,
-    taxa_yaml_path: Path = TAXA_YAML,
 ) -> int:
     """Run build with a log beside output_dir and return the exit status."""
     log_dir = log_dir or output_dir.parent
@@ -358,9 +352,8 @@ def prepare(
                 snapshot_paths=snapshot_paths,
                 manifest_paths=manifest_paths,
                 id_lists_dir=id_lists_dir,
-                atb_path=atb_path,
+                scope_inputs=scope_inputs,
                 output_dir=output_dir,
-                taxon_registry=load_taxon_registry(taxa_yaml_path),
             )
         except (OSError, ValueError) as error:
             log.error("build failed: %s", error)

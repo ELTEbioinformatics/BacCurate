@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -30,6 +30,16 @@ class BioProjectLink(NamedTuple):
     project_id: str
     label: str
     submission_id: str
+
+
+class BioSampleRecord(NamedTuple):
+    """Parsed fields streamed from one BioSample XML element."""
+
+    accession: str
+    decisions: list[SelectionDecision]
+    bioproject_links: tuple[BioProjectLink, ...]
+    organism_name: str
+    organism_taxid: int | None
 
 
 @dataclass(slots=True)
@@ -180,24 +190,34 @@ def _extract_bioproject_links(elem: etree._Element) -> tuple[BioProjectLink, ...
     return tuple(sorted(links))
 
 
-def _extract_organism_name(elem: etree._Element) -> str:
+def _extract_organism(elem: etree._Element) -> tuple[str, int | None]:
     organism = elem.find("Description/Organism")
     if organism is None:
-        return NA
-    return (organism.get("taxonomy_name") or "").strip() or NA
+        return NA, None
+    name = (organism.get("taxonomy_name") or "").strip() or NA
+    raw_taxid = (organism.get("taxonomy_id") or "").strip()
+    taxid = int(raw_taxid) if raw_taxid.isascii() and raw_taxid.isdigit() else None
+    return name, taxid or None
 
 
 def process_biosample_xml(
     input_file: str | Path,
     evaluate_function: Callable[..., SelectionDecision],
     counters: SelectionCounters | None = None,
-) -> Iterator[tuple[str, list[SelectionDecision], tuple[BioProjectLink, ...], str]]:
-    """Yield accession, selection decisions, BioProject links, and organism name per record."""
+    *,
+    included_accessions: Container[str] | None = None,
+    on_skipped_accession: Callable[[str], None] | None = None,
+) -> Iterator[BioSampleRecord]:
+    """Yield one BioSampleRecord per included BioSample element."""
     for elem in iter_biosample_records(input_file):
         accession = elem.get("accession", "unknown")
+        if included_accessions is not None and accession not in included_accessions:
+            if on_skipped_accession is not None:
+                on_skipped_accession(accession)
+            continue
 
         bioproject_links = _extract_bioproject_links(elem)
-        organism_name = _extract_organism_name(elem)
+        organism_name, organism_taxid = _extract_organism(elem)
 
         decisions = parse_xml(
             elem,
@@ -205,4 +225,10 @@ def process_biosample_xml(
             check_root_attributes=True,
             counters=counters,
         )
-        yield accession, decisions, bioproject_links, organism_name
+        yield BioSampleRecord(
+            accession=accession,
+            decisions=decisions,
+            bioproject_links=bioproject_links,
+            organism_name=organism_name,
+            organism_taxid=organism_taxid,
+        )

@@ -22,6 +22,7 @@ from baccurate.targets import (
     LOCATION_NAME_MATCH,
     StandardizationTarget,
 )
+from tests.conftest import SUBMITTED_ECOLI, UNLISTED_SUBMITTED_AS_ECOLI
 
 UNREVIEWED_ALPHA = "unreviewed alpha 4471"
 UNREVIEWED_BETA = "unreviewed beta 8890"
@@ -31,13 +32,12 @@ def _write_worklist(
     tmp_path: Path,
     observations: Sequence[tuple[str, str, str, str]],
 ) -> tuple[Path, list[dict[str, str]]]:
-    """Observe (accession, taxon_key, attribute, value) tuples and write the table."""
     worklist = LocationReviewWorklist()
-    for accession, taxon_key, attribute, value in observations:
+    for accession, reporting_group, attribute, value in observations:
         worklist.observe(
             (UnresolvedLocationInput(attribute, value),),
             accession=accession,
-            taxon_key=taxon_key,
+            reporting_group=reporting_group,
         )
     tmp_path.mkdir(parents=True, exist_ok=True)
     destination = tmp_path / LOCATION_REVIEW_WORKLIST_FILENAME
@@ -149,8 +149,8 @@ def reviewed_location_config(
 
 def _located_record(accession: str, submitted_value: str, **overrides: str) -> dict[str, str]:
     return {
+        **SUBMITTED_ECOLI,
         "accession": accession,
-        "taxon_key": "ecoli",
         "bioproject_accession": "",
         "biosample_last_update": "2020-02-29T00:00:00",
         "date_attr_orig": "collection_date",
@@ -245,6 +245,37 @@ def test_location_run_writes_the_worklist_and_reports_its_totals(
     ]
     assert statistics.location.aggregate.standardized == 3
     assert statistics.location.aggregate.reviewed_mapping_matches == 1
+
+
+def test_worklist_counts_unlisted_records_apart_from_their_submitted_taxon(
+    tmp_path: Path,
+    make_extracted_metadata_files,
+    reviewed_location_config: LocationConfig,
+    standardization_fixture_resources,
+    fixture_taxon_registry,
+) -> None:
+    files = make_extracted_metadata_files(
+        "unlisted-worklist",
+        [
+            _located_record("SAMN1", UNREVIEWED_ALPHA),
+            _located_record("SAMN2", UNREVIEWED_ALPHA, **UNLISTED_SUBMITTED_AS_ECOLI),
+        ],
+    )
+    destination, _ = _build(
+        tmp_path,
+        files,
+        name="unlisted-run",
+        location_config=reviewed_location_config,
+        targets=(StandardizationTarget.LOCATION,),
+        standardization_fixture_resources=standardization_fixture_resources,
+        fixture_taxon_registry=fixture_taxon_registry,
+    )
+
+    with (destination.parent / LOCATION_REVIEW_WORKLIST_FILENAME).open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        (row,) = csv.DictReader(stream, delimiter="\t")
+    assert json.loads(row["taxon_counts"]) == {"ecoli": 1, "unlisted": 1}
 
 
 def test_run_without_the_location_target_writes_no_worklist(

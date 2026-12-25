@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from baccurate.adapters.script_logging import script_logging
+from baccurate.preparation.prerequisites import require_files
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
@@ -24,8 +25,7 @@ def build(
     retrieved_on: date,
     url: str = DEFAULT_URL,
 ) -> None:
-    if not snapshot_path.is_file():
-        raise FileNotFoundError(f"missing NCBI BioProject snapshot: {snapshot_path}")
+    require_files(snapshot_path)
     snapshot_sha256 = sha256_file(snapshot_path)
     log.info("input: %s | sha256: %s", snapshot_path, snapshot_sha256)
     log.info("retrieved_on: %s", retrieved_on)

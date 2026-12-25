@@ -10,6 +10,7 @@ import pytest
 
 import baccurate.run.invocation as invocation_module
 import baccurate.run.main as main_module
+from baccurate import paths
 from baccurate.adapters.config_yaml import ConfigError
 from baccurate.extraction import COLUMNS, SelectionConfigError
 from baccurate.provenance.extracted_metadata import (
@@ -46,21 +47,11 @@ def _example_registry() -> TaxonRegistry:
     )
 
 
-def test_pipeline_cli_discovers_taxa_in_supplied_registry_order(
+def test_pipeline_cli_without_taxa_requests_every_taxon_in_registry_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    index = tmp_path / "index.tsv"
-    index.write_text(
-        "accession\ttaxon_biosample\tin_atb\tatb_species\n"
-        "SAMN1\talpha\tfalse\tNA\n"
-        "SAMN2\tnot-targeted\tfalse\tNA\n"
-        "SAMN3\tNA\ttrue\tZeta example\n"
-        "SAMN4\talpha\tfalse\tNA\n",
-        encoding="utf-8",
-    )
     extracted_metadata = _prepare_empty_extracted_metadata(tmp_path, monkeypatch)
-    monkeypatch.setattr(invocation_module, "DEFAULT_INDEX_TSV", index)
 
     pipeline_cli(
         [
@@ -84,14 +75,6 @@ def test_pipeline_cli_discovers_taxa_in_supplied_registry_order(
     assert run_report["request"]["taxa"] == ["zeta", "alpha"]
 
 
-def test_taxon_discovery_rejects_an_index_without_an_atb_column(tmp_path: Path) -> None:
-    index = tmp_path / "index.tsv"
-    index.write_text("accession\ttaxon_biosample\tin_atb\n", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="atb_species"):
-        invocation_module._discover_taxa(index, _example_registry())
-
-
 def test_pipeline_output_label_uses_supplied_registry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -103,6 +86,10 @@ def test_pipeline_output_label_uses_supplied_registry(
             {
                 "accession": "SAMN1",
                 "taxon_key": "zeta",
+                "taxon": "Zeta example",
+                "in_atb": "false",
+                "taxon_source": "submitted",
+                "taxon_match": "not_checked",
                 "date_category": "c",
                 "date_attr_orig": "collection_date",
                 "date_val_orig": "2020",
@@ -323,6 +310,9 @@ def test_isolation_source_run_report_adds_loaded_config_provenance_to_snapshot_p
         "sra",
         "genbank_assembly",
         "refseq_assembly",
+        "ani",
+        "atb",
+        "taxonomy",
         "isolation_source",
     }
     assert run_report["provenance"]["isolation_source"] == expected
@@ -433,6 +423,96 @@ def test_pipeline_cli_scopes_prompt_snapshot_to_active_llm_standardization_targe
     assert set(run_report["runtime"]["model_identifiers"]) == expected_model_keys
 
 
+def test_pipeline_cli_forwards_taxonomy_dumps_to_extraction_and_compares_taxa(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paired_snapshots,
+    write_taxonomy_dumps,
+) -> None:
+    taxonomy = write_taxonomy_dumps(tmp_path / "cli_taxonomy")
+    snapshots = paired_snapshots
+    snapshots.replace_contents(
+        biosample_xml=b"""\
+<BioSampleSet>
+  <BioSample accession="SAMN_REFINE">
+    <Description><Organism taxonomy_id="1869227" taxonomy_name="bacterium" /></Description>
+    <Attributes><Attribute attribute_name="collection_date">2020-01-01</Attribute></Attributes>
+  </BioSample>
+  <BioSample accession="SAMN_SAME">
+    <Description><Organism taxonomy_id="990002" taxonomy_name="Escherichia albertii" /></Description>
+    <Attributes><Attribute attribute_name="collection_date">2020-01-01</Attribute></Attributes>
+  </BioSample>
+</BioSampleSet>
+""",
+        bioproject_xml=b"<PackageSet />",
+    )
+    prepared_index = tmp_path / "biosample_index.tsv"
+    prepared_index.write_text(
+        "accession\ttaxon_biosample\tani_species\tani_taxid\tin_atb\tatb_species\t"
+        "sra_bioproject_accessions\tgenbank_bioproject_accessions\n"
+        "SAMN_REFINE\tNA\tEscherichia coli\t562\ttrue\tEscherichia coli\tNA\tNA\n"
+        "SAMN_SAME\tNA\tNA\tNA\ttrue\tEscherichia coli\tNA\tNA\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_SNAPSHOT_PATH", snapshots.biosample_snapshot_path)
+    monkeypatch.setattr(
+        paths, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
+    )
+    monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path)
+    monkeypatch.setattr(
+        paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
+    )
+    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", tmp_path / "missing_default_merged.dmp")
+    monkeypatch.setattr(
+        invocation_module, "DEFAULT_BIOSAMPLE_SNAPSHOT_PATH", snapshots.biosample_snapshot_path
+    )
+    monkeypatch.setattr(
+        invocation_module, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path
+    )
+    monkeypatch.setattr(
+        invocation_module, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
+    )
+    monkeypatch.setattr(invocation_module, "DEFAULT_INDEX_TSV", prepared_index)
+    monkeypatch.setattr(
+        main_module, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
+    )
+
+    pipeline_cli(
+        [
+            "--standardize",
+            "date",
+            "--extracted-metadata",
+            str(tmp_path / "extracted.tsv"),
+            "--nodes-dmp",
+            str(taxonomy.nodes_dmp),
+            "--names-dmp",
+            str(taxonomy.names_dmp),
+            "--output-dir",
+            str(tmp_path / "runs"),
+            "--run-name",
+            "cli-taxonomy",
+            "--skip-llm",
+            "--quiet",
+        ]
+    )
+
+    run_dir = tmp_path / "runs" / "cli-taxonomy"
+    with (run_dir / "cli-taxonomy.tsv").open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream, delimiter="\t")
+        rows = {row["accession"]: row for row in reader}
+    assert {acc: (row["taxon_source"], row["taxon_match"]) for acc, row in rows.items()} == {
+        "SAMN_REFINE": ("ncbi_ani", "refinement"),
+        "SAMN_SAME": ("atb", "same_genus_override"),
+    }
+    run_report = json.loads((run_dir / "run_report.json").read_text(encoding="utf-8"))
+    assert run_report["extraction"]["mode"] == "performed"
+    assert run_report["extraction"]["taxon_source_counts"] == {
+        "ncbi_ani": 1,
+        "atb": 1,
+        "submitted": 0,
+    }
+
+
 def _prepare_empty_extracted_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -452,7 +532,4 @@ def _prepare_empty_extracted_metadata(
         bioproject_manifest_sha256=sha256_file(bioproject_manifest_path),
         extracted_metadata_sha256=sha256_file(extracted_metadata),
     ).write(provenance_path_for(extracted_metadata))
-    prepared_index = tmp_path / "biosample_index.tsv"
-    prepared_index.write_text("accession\ttaxon_biosample\tin_atb\tatb_species\n", encoding="utf-8")
-    monkeypatch.setattr(invocation_module, "DEFAULT_INDEX_TSV", prepared_index)
     return extracted_metadata

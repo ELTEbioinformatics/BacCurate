@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import subprocess
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime
@@ -15,13 +16,23 @@ from time import monotonic
 from typing import Literal
 
 from baccurate.adapters.llm.diagnostics import LLMObservability
-from baccurate.extraction import ExtractionReport
+from baccurate.extraction import (
+    TAXON_COLUMNS,
+    ExtractionReport,
+    TaxonMatch,
+    TaxonSource,
+    require_columns,
+    validate_taxon_values,
+)
 from baccurate.paths import (
+    DEFAULT_ANI_MANIFEST_PATH,
+    DEFAULT_ATB_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
     DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
     DEFAULT_SRA_MANIFEST_PATH,
+    DEFAULT_TAXONOMY_MANIFEST_PATH,
     REPO_ROOT,
 )
 from baccurate.provenance.extracted_metadata import (
@@ -29,19 +40,25 @@ from baccurate.provenance.extracted_metadata import (
     validate_extracted_metadata,
 )
 from baccurate.provenance.sha256 import sha256_file
-from baccurate.provenance.snapshot_manifest import SnapshotManifest
+from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.statistics import DatasetBuildProgress, DatasetBuildStatistics
 from baccurate.standardization.isolation_source_config import (
     IsolationSourceProvenance,
 )
 from baccurate.targets import TARGET_SPECS, StandardizationTarget
+from baccurate.taxon_registry.registry import TaxonRegistry
 
-# Snapshot manifests of the three bulk reports (SRA, GenBank, RefSeq).
-SEQUENCE_ACCESSION_MANIFEST_PATHS: Mapping[str, Path] = {
-    "sra": DEFAULT_SRA_MANIFEST_PATH,
-    "genbank_assembly": DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    "refseq_assembly": DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
+# Snapshots that reach a run only through the prepared BioSample index.
+INDEX_SNAPSHOT_MANIFESTS: Mapping[
+    str, tuple[type[SnapshotManifest] | type[MultiFileSnapshotManifest], Path]
+] = {
+    "sra": (SnapshotManifest, DEFAULT_SRA_MANIFEST_PATH),
+    "genbank_assembly": (SnapshotManifest, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
+    "refseq_assembly": (SnapshotManifest, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
+    "ani": (MultiFileSnapshotManifest, DEFAULT_ANI_MANIFEST_PATH),
+    "atb": (SnapshotManifest, DEFAULT_ATB_MANIFEST_PATH),
+    "taxonomy": (MultiFileSnapshotManifest, DEFAULT_TAXONOMY_MANIFEST_PATH),
 }
 
 
@@ -107,7 +124,7 @@ class RunReport:
         }
         timestamp = _local_timestamp()
         self._document: dict[str, object] = {
-            "schema_version": 9,
+            "schema_version": 10,
             "status": RunStatus.RUNNING.value,
             "phase": RunPhase.STARTING.value,
             "started_at": timestamp,
@@ -157,7 +174,7 @@ class RunReport:
                 "path": str(outputs.prompt_snapshot),
                 "sha256": sha256_file(outputs.prompt_snapshot),
             }
-        self._update_provenance(_sequence_accession_provenance())
+        self._update_provenance(_index_snapshot_provenance())
         if context.isolation_source_provenance is not None:
             self._update_provenance(
                 {"isolation_source": _stable_json_value(context.isolation_source_provenance)}
@@ -192,7 +209,8 @@ class RunReport:
             extracted_metadata_path=report.extracted_metadata_path,
             elapsed_seconds=elapsed_seconds,
             extracted_record_count=report.extracted_record_count,
-            inclusion_route_counts=report.inclusion_route_counts,
+            dropped_unlisted_count=report.dropped_unlisted_count,
+            taxon_assignment_counts=report.taxon_assignment_counts,
             selection_counts={
                 "inspected_pairs": report.counters.inspected,
                 "identified_pairs": report.counters.identified,
@@ -236,20 +254,30 @@ class RunReport:
         self,
         *,
         extracted_metadata_path: Path,
+        taxon_registry: TaxonRegistry,
         biosample_manifest_path: Path,
         bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
     ) -> None:
         """Record what can be verified about a reused extracted TSV."""
-        with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
-            reader = csv.reader(stream, delimiter="\t")
-            next(reader, None)
-            extracted_record_count = sum(1 for row in reader if row)
-
         snapshot_pair = validate_extracted_metadata(
             extracted_metadata_path,
             biosample_manifest_path,
             bioproject_manifest_path,
         )
+        taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
+        with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            require_columns(
+                "Extracted metadata",
+                reader.fieldnames,
+                ("accession", "taxon_key", *TAXON_COLUMNS),
+            )
+            for row_number, record in enumerate(reader, start=1):
+                record_id = (record.get("accession") or "").strip() or f"row {row_number}"
+                source_and_match = validate_taxon_values(
+                    record, taxon_registry, record_id=record_id
+                )
+                taxon_assignment_counts[source_and_match] += 1
         biosample_manifest = snapshot_pair.biosample
         bioproject_manifest = snapshot_pair.bioproject
         manifests = (biosample_manifest, bioproject_manifest)
@@ -259,7 +287,8 @@ class RunReport:
             mode="reused",
             acquired_snapshot_files=acquired_snapshot_files,
             extracted_metadata_path=extracted_metadata_path,
-            extracted_record_count=extracted_record_count,
+            extracted_record_count=taxon_assignment_counts.total(),
+            taxon_assignment_counts=taxon_assignment_counts,
             extracted_metadata_provenance_path=provenance_path_for(extracted_metadata_path),
         )
         self._document["updated_at"] = _local_timestamp()
@@ -420,7 +449,8 @@ def _extraction_document(
     acquired_snapshot_files: tuple[str, ...] | None = None,
     elapsed_seconds: float = 0.0,
     extracted_record_count: int | None = None,
-    inclusion_route_counts: Mapping[str, int] | None = None,
+    dropped_unlisted_count: int | None = None,
+    taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] | None = None,
     selection_counts: dict[str, int] | None = None,
     automatic_rejection_counts: dict[str, dict[str, int]] | None = None,
     unreviewed_count: int | None = None,
@@ -455,16 +485,30 @@ def _extraction_document(
             "extracted_metadata_provenance_path": str(extracted_metadata_provenance_path),
         }
     )
-    if inclusion_route_counts is not None:
-        document["inclusion_route_counts"] = dict(inclusion_route_counts)
+    if dropped_unlisted_count is not None:
+        document["dropped_unlisted_count"] = dropped_unlisted_count
+    if taxon_assignment_counts is not None:
+        by_source = {
+            source.value: {
+                match.value: taxon_assignment_counts[source, match] for match in TaxonMatch
+            }
+            for source in TaxonSource
+        }
+        document["taxon_source_counts"] = {
+            source: sum(counts.values()) for source, counts in by_source.items()
+        }
+        document["taxon_match_counts"] = {
+            match.value: sum(counts[match.value] for counts in by_source.values())
+            for match in TaxonMatch
+        }
+        document["taxon_source_match_counts"] = by_source
     return document
 
 
-def _sequence_accession_provenance() -> dict[str, object]:
-    """Build provenance entries for the SRA, GenBank, and RefSeq sequence-accession snapshots."""
+def _index_snapshot_provenance() -> dict[str, object]:
     provenance: dict[str, object] = {}
-    for name, path in SEQUENCE_ACCESSION_MANIFEST_PATHS.items():
-        manifest = SnapshotManifest.load(path)
+    for name, (manifest_type, path) in INDEX_SNAPSHOT_MANIFESTS.items():
+        manifest = manifest_type.load(path)
         provenance[name] = {
             "snapshot_id": manifest.snapshot_id,
             "metadata_reference_date": manifest.metadata_reference_date.isoformat(),

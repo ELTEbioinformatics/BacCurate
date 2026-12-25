@@ -27,7 +27,7 @@ COLUMNS = (
     "representative_examples",
 )
 
-# (biosample_accession, taxon_key, submitted_attribute, submitted_value)
+# (biosample_accession, reporting_group, submitted_attribute, submitted_value)
 type _Example = tuple[str, str, str, str]
 
 
@@ -56,16 +56,16 @@ class _WorklistRow:
         unresolved: UnresolvedLocationInput,
         *,
         accession: str,
-        taxon_key: str,
+        reporting_group: str,
     ) -> None:
         self.accessions.add(accession)
         self.occurrence_count += 1
-        self.taxon_counts[taxon_key] = self.taxon_counts.get(taxon_key, 0) + 1
+        self.taxon_counts[reporting_group] = self.taxon_counts.get(reporting_group, 0) + 1
         self.submitted_attribute_counts[unresolved.attribute] = (
             self.submitted_attribute_counts.get(unresolved.attribute, 0) + 1
         )
         keep_representative(
-            self.examples, (accession, taxon_key, unresolved.attribute, unresolved.value)
+            self.examples, (accession, reporting_group, unresolved.attribute, unresolved.value)
         )
 
     def render_examples(self) -> str:
@@ -73,11 +73,11 @@ class _WorklistRow:
             [
                 {
                     "biosample_accession": accession,
-                    "taxon_key": taxon_key,
+                    "taxon_key": reporting_group,
                     "submitted_attribute": attribute,
                     "submitted_value": value,
                 }
-                for accession, taxon_key, attribute, value in sorted(self.examples)
+                for accession, reporting_group, attribute, value in sorted(self.examples)
             ]
         )
 
@@ -93,7 +93,7 @@ class LocationReviewWorklist:
         unresolved_inputs: Iterable[UnresolvedLocationInput],
         *,
         accession: str,
-        taxon_key: str,
+        reporting_group: str,
     ) -> None:
         """Record one BioSample record's unresolved geographic-location inputs."""
         for unresolved in unresolved_inputs:
@@ -101,7 +101,7 @@ class LocationReviewWorklist:
             self._rows.setdefault(normalized, _WorklistRow()).observe(
                 unresolved,
                 accession=accession,
-                taxon_key=taxon_key,
+                reporting_group=reporting_group,
             )
 
     def write(self, destination: Path) -> LocationReviewWorklistSummary:

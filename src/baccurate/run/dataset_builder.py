@@ -12,7 +12,13 @@ from typing import Protocol, TextIO
 
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
 from baccurate.adapters.progress import make_progress_bar
-from baccurate.extraction import ATB_COLUMNS, SEQUENCE_ACCESSION_COLUMNS
+from baccurate.extraction import (
+    SEQUENCE_ACCESSION_COLUMNS,
+    TAXON_COLUMNS,
+    TaxonMatch,
+    require_columns,
+    validate_taxon_values,
+)
 from baccurate.paths import DEFAULT_NAMES_DMP, DEFAULT_NODES_DMP
 from baccurate.provenance.extracted_metadata import validate_extracted_metadata
 from baccurate.run.location_review_worklist import (
@@ -65,9 +71,16 @@ from baccurate.targets import (
     required_config_slots,
 )
 from baccurate.taxon_registry.registry import TaxonRegistry
-from baccurate.taxon_registry.species_label_matching import NA
 
 logger = logging.getLogger(__name__)
+
+UNLISTED_REPORTING_GROUP = "unlisted"
+
+
+def _reporting_group(extracted_record: Mapping[str, str]) -> str:
+    if (extracted_record.get("taxon_match") or "").strip() == TaxonMatch.UNLISTED_TAXON:
+        return UNLISTED_REPORTING_GROUP
+    return (extracted_record.get("taxon_key") or "").strip()
 
 
 def _aggregate[Statistics](by_taxon: Mapping[str, Statistics], total: Statistics) -> Statistics:
@@ -111,10 +124,7 @@ class DatasetBuildRequest:
 @dataclass(frozen=True, slots=True)
 class _FinalRow:
     accession: str
-    taxon: str
-    ncbi_organism: str
-    in_atb: str
-    atb_species: str
+    taxon_values: tuple[str, ...]
     bioproject: str
     sequence_accessions: tuple[str, ...]
     date: RecordDates | None
@@ -136,20 +146,15 @@ class _FinalRowAssembler:
         "accession",
         "bioproject",
         *SEQUENCE_ACCESSION_COLUMNS,
-        "taxon",
-        "ncbi_organism",
-        "in_atb",
-        "atb_species",
+        *TAXON_COLUMNS,
     )
 
     def __init__(
         self,
         targets: Sequence[StandardizationTarget],
-        taxon_registry: TaxonRegistry,
         isolation_source_facets: Sequence[FacetConfiguration] = (),
         exact_match_ids: Mapping[str, str] | None = None,
     ):
-        self._taxon_registry = taxon_registry
         self._selected_targets = tuple(targets)
         self._isolation_source_facets = tuple(isolation_source_facets)
         self._isolation_source_columns = (
@@ -183,14 +188,9 @@ class _FinalRowAssembler:
 
         Inputs are one extracted metadata record and its standardized outcomes.
         """
-        taxon = extracted_record["taxon_key"]
-        accession = extracted_record["accession"]
         return _FinalRow(
-            accession=accession,
-            taxon=self._taxon_registry.scientific_name(taxon),
-            ncbi_organism=extracted_record.get("ncbi_organism", NA),
-            in_atb=extracted_record.get("in_atb", "false"),
-            atb_species=extracted_record.get("atb_species", NA),
+            accession=extracted_record["accession"],
+            taxon_values=tuple(extracted_record[column] for column in TAXON_COLUMNS),
             bioproject=extracted_record.get("bioproject_accession", ""),
             sequence_accessions=tuple(
                 extracted_record.get(column, "") for column in SEQUENCE_ACCESSION_COLUMNS
@@ -207,10 +207,7 @@ class _FinalRowAssembler:
             final_row.accession,
             final_row.bioproject,
             *final_row.sequence_accessions,
-            final_row.taxon,
-            final_row.ncbi_organism,
-            final_row.in_atb,
-            final_row.atb_species,
+            *final_row.taxon_values,
         )
         if StandardizationTarget.DATE in self._selected_targets:
             if final_row.date is None:
@@ -390,7 +387,6 @@ class DatasetBuilder:
             )
             assembler = _FinalRowAssembler(
                 targets,
-                request.taxon_registry,
                 isolation_source_facets,
                 request.isolation_source_config.ontology.exact_match_ids
                 if request.isolation_source_config is not None
@@ -407,10 +403,11 @@ class DatasetBuilder:
             extracted_row_counts = self._count_selected_extracted_rows(
                 request.extracted_metadata, taxa
             )
+            reporting_groups = tuple(extracted_row_counts)
             if StandardizationTarget.DATE in targets:
                 date_standardizers = {
-                    taxon: RecordDateStandardizer(snapshot_pair.metadata_reference_date)
-                    for taxon in taxa
+                    group: RecordDateStandardizer(snapshot_pair.metadata_reference_date)
+                    for group in reporting_groups
                 }
             else:
                 date_standardizers = {}
@@ -471,30 +468,30 @@ class DatasetBuilder:
                 else None
             )
             date_stats = {
-                taxon: DateStatistics(
+                group: DateStatistics(
                     diagnostics=standardizer.diagnostic_counts,
                     parsed_date_rejections=standardizer.rejection_counts,
                     notices=standardizer.notice_counts,
                 )
-                for taxon, standardizer in date_standardizers.items()
+                for group, standardizer in date_standardizers.items()
             }
             location_stats = (
-                {taxon: LocationStatistics() for taxon in taxa}
+                {group: LocationStatistics() for group in reporting_groups}
                 if location_standardizer is not None
                 else {}
             )
             host_stats = (
-                {taxon: HostStatistics() for taxon in taxa}
+                {group: HostStatistics() for group in reporting_groups}
                 if StandardizationTarget.HOST in targets
                 else {}
             )
             isolation_source_stats = (
-                {taxon: IsolationSourceStatistics() for taxon in taxa}
+                {group: IsolationSourceStatistics() for group in reporting_groups}
                 if isolation_source_standardizer is not None
                 else {}
             )
             ontology_gaps: dict[str, Counter[IsolationSourceOntologyGapDiagnostic]] = {
-                taxon: Counter() for taxon in isolation_source_stats
+                group: Counter() for group in isolation_source_stats
             }
             rows_written = 0
             try:
@@ -583,12 +580,15 @@ class DatasetBuilder:
         input_path: Path,
         taxa: Sequence[str],
     ) -> dict[str, int]:
+        """Count selected rows per requested taxon (always present)
+        and ``unlisted`` (only if non-zero)."""
         counts = dict.fromkeys(taxa, 0)
         with Path(input_path).open("r", encoding="utf-8", newline="") as stream:
             for record in csv.DictReader(stream, delimiter="\t"):
-                taxon = (record.get("taxon_key") or "").strip()
-                if taxon in counts:
-                    counts[taxon] += 1
+                taxon_key = (record.get("taxon_key") or "").strip()
+                if taxon_key in taxa:
+                    group = _reporting_group(record)
+                    counts[group] = counts.get(group, 0) + 1
         return counts
 
     @staticmethod
@@ -626,21 +626,21 @@ class DatasetBuilder:
             ) as stream,
         ):
             reader = csv.DictReader(stream, delimiter="\t")
-            _require_columns(reader.fieldnames, targets)
+            require_columns("Extracted metadata", reader.fieldnames, _required_columns(targets))
             for row_number, extracted_record in enumerate(reader, start=1):
                 accession = (extracted_record.get("accession") or "").strip()
-                taxon = (extracted_record.get("taxon_key") or "").strip()
+                taxon_key = (extracted_record["taxon_key"] or "").strip()
                 if not accession:
                     raise ValueError(f"Record {row_number} has no accession")
-                if not taxon:
-                    raise ValueError(f"Record {accession} has no taxon")
-                if taxon not in selected:
+                validate_taxon_values(extracted_record, request.taxon_registry, record_id=accession)
+                if taxon_key not in selected:
                     continue
+                reporting_group = _reporting_group(extracted_record)
                 date_outcome = None
-                if taxon in date_standardizers:
-                    stats = date_stats[taxon]
+                if date_standardizers:
+                    stats = date_stats[reporting_group]
                     stats.processed += 1
-                    date_outcome = date_standardizers[taxon].standardize(extracted_record)
+                    date_outcome = date_standardizers[reporting_group].standardize(extracted_record)
                     if date_outcome is None:
                         stats.rejected += 1
                     else:
@@ -654,7 +654,7 @@ class DatasetBuilder:
                 location_outcome = None
                 location_result: LocationOutcome | LocationRejection | None = None
                 if location_standardizer is not None:
-                    stats = location_stats[taxon]
+                    stats = location_stats[reporting_group]
                     stats.processed += 1
                     location_result = location_standardizer.standardize(extracted_record)
                     stats.coordinate_decodes += location_result.coordinate_decodes
@@ -666,7 +666,7 @@ class DatasetBuilder:
                         location_review_worklist.observe(
                             location_result.unresolved_inputs,
                             accession=accession,
-                            taxon_key=taxon,
+                            reporting_group=reporting_group,
                         )
                     if isinstance(location_result, LocationRejection):
                         stats.rejected += 1
@@ -686,7 +686,7 @@ class DatasetBuilder:
                     isolation_source_result = host_isolation_source_result.isolation_source
 
                     if host_stats:
-                        host_taxon_stats = host_stats[taxon]
+                        host_taxon_stats = host_stats[reporting_group]
                         host_taxon_stats.processed += 1
                         host_taxon_stats.diagnostics.update(
                             host_isolation_source_result.diagnostics.host
@@ -708,12 +708,14 @@ class DatasetBuilder:
                     if host_lineage is not None and host_outcome.standardized is not None:
                         lineage_outcome = host_lineage.enrich(host_outcome.standardized.taxid)
 
-                    isolation_source_taxon_stats = isolation_source_stats[taxon]
+                    isolation_source_taxon_stats = isolation_source_stats[reporting_group]
                     isolation_source_taxon_stats.processed += 1
                     isolation_source_taxon_stats.diagnostics.update(
                         host_isolation_source_result.diagnostics.isolation_source
                     )
-                    ontology_gaps[taxon].update(isolation_source_result.ontology_gap_diagnostics)
+                    ontology_gaps[reporting_group].update(
+                        isolation_source_result.ontology_gap_diagnostics
+                    )
                     isolation_source_taxon_stats.host_recovery_passes += int(
                         host_isolation_source_result.routing.host_recovery
                         is not HostRecoveryRouting.NOT_ELIGIBLE
@@ -734,7 +736,7 @@ class DatasetBuilder:
                             isolation_source_result.evidence_level
                         ] += 1
                 elif host_standardizer is not None:
-                    stats = host_stats[taxon]
+                    stats = host_stats[reporting_group]
                     stats.processed += 1
                     host_result = host_standardizer.standardize(extracted_record)
                     host_outcome = host_result
@@ -760,7 +762,9 @@ class DatasetBuilder:
                     )
                 ):
                     reasoning_json = (
-                        _isolation_source_reasoning_json(accession, taxon, isolation_source_outcome)
+                        _isolation_source_reasoning_json(
+                            accession, taxon_key, isolation_source_outcome
+                        )
                         if isolation_source_outcome is not None and reasoning_stream is not None
                         else None
                     )
@@ -794,8 +798,8 @@ class DatasetBuilder:
     ) -> DatasetBuildStatistics:
         isolation_source_statistics = None
         if isolation_source_stats:
-            for taxon, stats in isolation_source_stats.items():
-                stats.invented_labels = invented_label_inventory(ontology_gaps[taxon])
+            for group, stats in isolation_source_stats.items():
+                stats.invented_labels = invented_label_inventory(ontology_gaps[group])
             aggregate = _aggregate(isolation_source_stats, IsolationSourceStatistics())
             aggregate.invented_labels = invented_label_inventory(
                 sum(ontology_gaps.values(), Counter())
@@ -829,28 +833,20 @@ class DatasetBuilder:
         )
 
 
-def _require_columns(
-    fieldnames: Sequence[str] | None,
-    targets: Sequence[StandardizationTarget],
-) -> None:
-    required = {
+def _required_columns(targets: Sequence[StandardizationTarget]) -> tuple[str, ...]:
+    return (
         "accession",
         "taxon_key",
         "bioproject_accession",
         *SEQUENCE_ACCESSION_COLUMNS,
-        *ATB_COLUMNS,
-    }
-    for target in targets:
-        required.update(TARGET_SPECS[target].input_columns)
-    available = set(fieldnames or ())
-    missing = sorted(required - available)
-    if missing:
-        raise ValueError(f"Extracted metadata is missing required columns: {', '.join(missing)}")
+        *TAXON_COLUMNS,
+        *(column for target in targets for column in sorted(TARGET_SPECS[target].input_columns)),
+    )
 
 
 def _isolation_source_reasoning_json(
     accession: str,
-    taxon: str,
+    taxon_key: str,
     outcome: IsolationSourceOutcome,
 ) -> str:
     """Render an extracted metadata record's isolation-source reasoning as a JSON line."""
@@ -861,7 +857,7 @@ def _isolation_source_reasoning_json(
         )
     reasoning_record = {
         "accession": accession,
-        "taxon_key": taxon,
+        "taxon_key": taxon_key,
         "origins": [
             {"attribute": pair.attribute, "value": pair.value} for pair in outcome.supporting_pairs
         ],

@@ -7,15 +7,14 @@ match species tokens verbatim since species suffixes mark distinct species.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from baccurate.taxon_registry.registry import TaxonRegistry
 
 NA = "NA"
 
 _GTDB_SUFFIX = re.compile(r"_[A-Z]+$")
-
-# GTDB r214 merges Kp6 (K. quasivariicola) and Kp7 (K. africana) under Klebsiella africana.
-_AMBIGUOUS_GTDB_SPECIES = frozenset({("klebsiella", "africana")})
+_NCBI_NAME_BY_GTDB_NAME = {"Pseudomonas aeruginosa_A": "Pseudomonas paraeruginosa"}
 
 
 def _norm_genus(token: str) -> str:
@@ -25,7 +24,10 @@ def _norm_genus(token: str) -> str:
 def build_taxon_key_maps(
     taxon_registry: TaxonRegistry,
 ) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
-    """Build (genus -> taxon key) and ((genus, species) -> taxon key) lookups."""
+    """Build (genus -> taxon key) and ((genus, species) -> taxon key) lookups.
+
+    A name such as "Genus first/second" registers both species under one taxon key.
+    """
     genus_map: dict[str, str] = {}
     species_map: dict[tuple[str, str], str] = {}
     for p in taxon_registry.included_taxa.values():
@@ -34,23 +36,25 @@ def build_taxon_key_maps(
         if p.rank == "genus":
             genus_map[genus] = p.key
         else:
-            species_map[(genus, tokens[1])] = p.key
+            for species in tokens[1].split("/"):
+                species_map[(genus, species)] = p.key
     return genus_map, species_map
 
 
 def atb_species_to_taxon_key(
     atb_species: str,
-    genus_map: dict[str, str],
-    species_map: dict[tuple[str, str], str],
+    genus_map: Mapping[str, str],
+    species_map: Mapping[tuple[str, str], str],
 ) -> str:
     parts = atb_species.split()
-    if not parts:
+    if atb_species == NA or not parts:
         return NA
     genus = _norm_genus(parts[0])
-    species = parts[1].lower() if len(parts) > 1 else None
-    if species is not None:
-        if (genus, species) in _AMBIGUOUS_GTDB_SPECIES:
-            return NA
-        if (genus, species) in species_map:
-            return species_map[(genus, species)]
-    return genus_map.get(genus, NA)
+    species = parts[1].lower() if len(parts) > 1 else ""
+    return species_map.get((genus, species)) or genus_map.get(genus, NA)
+
+
+def atb_species_to_taxon_name(atb_species: str) -> str:
+    genus, separator, species = atb_species.partition(" ")
+    name = f"{_GTDB_SUFFIX.sub('', genus)}{separator}{species}"
+    return _NCBI_NAME_BY_GTDB_NAME.get(name, name)

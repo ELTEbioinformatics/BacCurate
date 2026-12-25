@@ -6,18 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from baccurate.preparation import biosample, biosample_index
-from baccurate.taxon_registry.registry import TaxonRegistry
-
 
 @pytest.fixture
-def fixture_registry(
-    monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
-) -> None:
-    for module in (biosample, biosample_index):
-        monkeypatch.setattr(
-            module, "load_taxon_registry", lambda _path=None: fixture_taxon_registry
-        )
+def write_tsv() -> Callable[[Path, list[list[str]]], Path]:
+    def write(path: Path, rows: list[list[str]]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = "".join("\t".join(row) + "\n" for row in rows).encode("utf-8")
+        path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
+        return path
+
+    return write
 
 
 @pytest.fixture

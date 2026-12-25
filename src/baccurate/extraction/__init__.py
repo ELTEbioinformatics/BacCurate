@@ -2,13 +2,11 @@
 
 from baccurate.extraction.extract import ExtractionReport, run_extraction
 from baccurate.extraction.io import (
-    ATB_COLUMNS,
     SEQUENCE_ACCESSION_COLUMNS,
-    InclusionRoute,
-    TaxonAssignment,
-    load_taxon_map,
-    require_index_columns,
-    resolve_taxon_assignment,
+    TAXON_COLUMNS,
+    TaxonSource,
+    require_columns,
+    validate_taxon_values,
 )
 from baccurate.extraction.metadata_types import TargetMatch
 from baccurate.extraction.selection import (
@@ -18,23 +16,23 @@ from baccurate.extraction.selection import (
     SelectionEvent,
 )
 from baccurate.extraction.tables import COLUMNS
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.extraction.xml import SelectionCounters
 
 __all__ = [
-    "ATB_COLUMNS",
     "COLUMNS",
     "SEQUENCE_ACCESSION_COLUMNS",
+    "TAXON_COLUMNS",
     "ExtractionReport",
-    "InclusionRoute",
     "SelectionConfig",
     "SelectionConfigError",
     "SelectionCounters",
     "SelectionDecision",
     "SelectionEvent",
     "TargetMatch",
-    "TaxonAssignment",
-    "load_taxon_map",
-    "require_index_columns",
-    "resolve_taxon_assignment",
+    "TaxonMatch",
+    "TaxonSource",
+    "require_columns",
     "run_extraction",
+    "validate_taxon_values",
 ]

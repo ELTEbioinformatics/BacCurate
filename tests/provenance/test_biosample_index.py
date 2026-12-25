@@ -39,6 +39,8 @@ def _provenance(**overrides: object) -> BiosampleIndexProvenance:
         "inputs": BiosampleIndexInputs(
             taxa_yaml_sha256=_SHA_B,
             atb_metadata=FileDigest(name="atb_2025-05.tsv.gz", sha256=_SHA_C),
+            ani_species_table=FileDigest(name="ncbi_ani.tsv.gz", sha256=_SHA_A),
+            taxonomy_dumps=(FileDigest(name="nodes.dmp", sha256=_SHA_B),),
             id_lists_summary=FileDigest(name="id_lists/summary.tsv", sha256=_SHA_A),
             id_lists=(
                 FileDigest(name="id_lists/ecoli.tsv", sha256=_SHA_B),

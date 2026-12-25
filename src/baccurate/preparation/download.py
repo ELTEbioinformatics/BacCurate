@@ -14,8 +14,14 @@ from pathlib import Path
 import httpx
 from tqdm import tqdm
 
-from baccurate.paths import DEFAULT_BIOPROJECT_SNAPSHOT_PATH, DEFAULT_BIOSAMPLE_DUMP_PATH
+from baccurate.paths import (
+    DEFAULT_ANI_REPORT_PATH,
+    DEFAULT_ANI_THRESHOLDS_PATH,
+    DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
+    DEFAULT_BIOSAMPLE_DUMP_PATH,
+)
 from baccurate.preparation import (
+    ani,
     atb,
     bioproject,
     biosample,
@@ -33,6 +39,7 @@ SNAPSHOT_NAMES: tuple[str, ...] = (
     "biosample",
     "bioproject",
     "atb",
+    "ani",
     "genbank",
     "refseq",
     "sra",
@@ -66,7 +73,20 @@ class ArchiveSnapshot:
         return tuple(destination for _, destination in self.members)
 
 
-SnapshotSpec = FileSnapshot | ArchiveSnapshot
+@dataclass(frozen=True, slots=True)
+class MultiFileSnapshot:
+    """Files released together in one upstream directory, each downloaded to a local path."""
+
+    name: str
+    url: str
+    members: tuple[tuple[str, Path], ...]
+
+    @property
+    def output_paths(self) -> tuple[Path, ...]:
+        return tuple(destination for _, destination in self.members)
+
+
+SnapshotSpec = FileSnapshot | ArchiveSnapshot | MultiFileSnapshot
 
 
 def build_specs(paths: PreparationPaths | None = None) -> dict[str, SnapshotSpec]:
@@ -87,6 +107,14 @@ def build_specs(paths: PreparationPaths | None = None) -> dict[str, SnapshotSpec
             name="atb",
             url=atb.DEFAULT_URL,
             destination=active_paths.atb_snapshot,
+        ),
+        "ani": MultiFileSnapshot(
+            name="ani",
+            url=ani.DEFAULT_URL,
+            members=(
+                (DEFAULT_ANI_REPORT_PATH.name, active_paths.ani_report),
+                (DEFAULT_ANI_THRESHOLDS_PATH.name, active_paths.ani_thresholds),
+            ),
         ),
         "genbank": FileSnapshot(
             name="genbank",
@@ -185,6 +213,26 @@ def _download_file(
         )
 
 
+def _download_files(
+    client: httpx.Client,
+    spec: MultiFileSnapshot,
+    *,
+    force: bool,
+    disable_progress: bool | None,
+) -> None:
+    with staged_outputs() as stage:
+        for file_name, destination in spec.members:
+            if destination.is_file() and not force:
+                continue
+            _stream_to_file(
+                client,
+                f"{spec.url}{file_name}",
+                stage(destination),
+                description=file_name,
+                disable_progress=disable_progress,
+            )
+
+
 def _download_archive(
     client: httpx.Client,
     spec: ArchiveSnapshot,
@@ -248,6 +296,8 @@ def download_snapshots(
             print(f"Downloading {name} from {spec.url}")
             if isinstance(spec, ArchiveSnapshot):
                 _download_archive(active_client, spec, disable_progress=disable_progress)
+            elif isinstance(spec, MultiFileSnapshot):
+                _download_files(active_client, spec, force=force, disable_progress=disable_progress)
             else:
                 _download_file(active_client, spec, disable_progress=disable_progress)
             downloaded.append(name)

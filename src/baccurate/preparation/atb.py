@@ -180,13 +180,12 @@ def prepare(
     return 0
 
 
-def _scan_atb_metadata(
+def load_atb_index_data(
     atb_path: Path,
     taxon_registry: TaxonRegistry,
     extra_accessions: Collection[str],
-    *,
-    collect_metadata: bool,
 ) -> tuple[set[str], dict[str, AtbEntry]]:
+    """Return registered ATB accessions, plus metadata for both those and extra_accessions."""
     genus_map, species_map = build_taxon_key_maps(taxon_registry)
     taxon_key_of: dict[str, str] = {}
     extra_set = (
@@ -214,34 +213,7 @@ def _scan_atb_metadata(
         is_registered = taxon_key != NA
         if is_registered:
             registered_accessions.add(accession)
-        if collect_metadata and (is_registered or accession in extra_set):
+        if is_registered or accession in extra_set:
             metadata_by_accession[accession] = AtbEntry(atb_species, hq)
 
     return registered_accessions, metadata_by_accession
-
-
-def load_registered_atb_accessions(
-    atb_path: Path,
-    taxon_registry: TaxonRegistry,
-) -> set[str]:
-    registered_accessions, _ = _scan_atb_metadata(
-        atb_path,
-        taxon_registry,
-        (),
-        collect_metadata=False,
-    )
-    return registered_accessions
-
-
-def load_atb_index_data(
-    atb_path: Path,
-    taxon_registry: TaxonRegistry,
-    extra_accessions: Collection[str],
-) -> tuple[set[str], dict[str, AtbEntry]]:
-    """Return registered ATB accessions, plus metadata for both those and extra_accessions."""
-    return _scan_atb_metadata(
-        atb_path,
-        taxon_registry,
-        extra_accessions,
-        collect_metadata=True,
-    )

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import gzip
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from baccurate.preparation import sequence_accessions
+from baccurate.preparation import ani, sequence_accessions
 from baccurate.preparation.cli import main
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotManifest
+from baccurate.taxon_registry.registry import load_taxon_registry
 
 _SRA_COLUMNS = [
     "Accession",
@@ -23,18 +25,15 @@ _SRA_COLUMNS = [
 _ASSEMBLY_HEADER = ["#assembly_accession", "version_status", "biosample", "bioproject"]
 
 
-def _write_report(path: Path, rows: list[list[str]]) -> Path:
-    path.write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
-    return path
-
-
 def _read_gz(path: Path) -> str:
     return gzip.decompress(path.read_bytes()).decode("utf-8")
 
 
-def test_sra_filter_keeps_rows_after_a_field_opening_with_a_quote(tmp_path: Path) -> None:
+def test_sra_filter_keeps_rows_after_a_field_opening_with_a_quote(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
     live_run = ["RUN", "live", "public", "1"]
-    snapshot_path = _write_report(
+    snapshot_path = write_tsv(
         tmp_path / "SRA_Accessions.tab",
         [
             [_SRA_COLUMNS[0], "Center", *_SRA_COLUMNS[1:]],
@@ -52,8 +51,10 @@ def test_sra_filter_keeps_rows_after_a_field_opening_with_a_quote(tmp_path: Path
     }
 
 
-def test_assembly_filter_keeps_rows_after_a_field_opening_with_a_quote(tmp_path: Path) -> None:
-    snapshot_path = _write_report(
+def test_assembly_filter_keeps_rows_after_a_field_opening_with_a_quote(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    snapshot_path = write_tsv(
         tmp_path / "assembly_summary_genbank.txt",
         [
             ["# comment line"],
@@ -72,8 +73,10 @@ def test_assembly_filter_keeps_rows_after_a_field_opening_with_a_quote(tmp_path:
     }
 
 
-def test_sra_filter_takes_projects_from_run_and_experiment_rows(tmp_path: Path) -> None:
-    snapshot_path = _write_report(
+def test_sra_filter_takes_projects_from_run_and_experiment_rows(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    snapshot_path = write_tsv(
         tmp_path / "SRA_Accessions.tab",
         [
             _SRA_COLUMNS,
@@ -107,8 +110,10 @@ def test_sra_filter_takes_projects_from_run_and_experiment_rows(tmp_path: Path) 
     }
 
 
-def test_assembly_filter_takes_projects_only_when_asked(tmp_path: Path) -> None:
-    snapshot_path = _write_report(
+def test_assembly_filter_takes_projects_only_when_asked(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    snapshot_path = write_tsv(
         tmp_path / "assembly_summary_genbank.txt",
         [
             _ASSEMBLY_HEADER,
@@ -130,14 +135,25 @@ def test_assembly_filter_takes_projects_only_when_asked(tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def inputs(tmp_path: Path) -> dict[str, Path]:
+def inputs(
+    tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
+) -> dict[str, Path]:
     id_lists_dir = tmp_path / "id_lists"
     id_lists_dir.mkdir()
-    _write_report(
+    write_tsv(
         id_lists_dir / "ecoli.tsv",
         [["accession", "taxid", "organism"], ["SAMN_NCBI", "562", "Escherichia coli"]],
     )
-    _write_report(id_lists_dir / "summary.tsv", [["taxon_key", "rows"], ["ecoli", "1"]])
+    write_tsv(
+        id_lists_dir / "summary.tsv",
+        [["taxon_key"], *([taxon_key] for taxon_key in load_taxon_registry().taxon_keys)],
+    )
+    write_tsv(
+        id_lists_dir / "not_in_summary.tsv",
+        [["accession", "taxid", "organism"], ["SAMN_ATB_UNREG", "1", "Other species"]],
+    )
     atb_path = tmp_path / "atb.tsv.gz"
     atb_path.write_bytes(
         gzip.compress(
@@ -148,8 +164,17 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
     )
     return {
         "id_lists_dir": id_lists_dir,
+        "ani": write_tsv(
+            tmp_path / "ani.tsv.gz",
+            [
+                list(ani.ANI_SPECIES_COLUMNS),
+                ["SAMN_ANI_REG", "GCA_000000003.1", "562", "Escherichia coli", "98"],
+            ],
+        ),
         "atb": atb_path,
-        "sra": _write_report(
+        "nodes_dmp": write_dmp(tmp_path / "nodes.dmp", [(1, 1), (562, 1)]),
+        "merged_dmp": write_dmp(tmp_path / "merged.dmp", []),
+        "sra": write_tsv(
             tmp_path / "SRA_Accessions.tab",
             [
                 _SRA_COLUMNS,
@@ -159,15 +184,16 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
                 ["ERR3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
             ],
         ),
-        "genbank": _write_report(
+        "genbank": write_tsv(
             tmp_path / "assembly_summary_genbank.txt",
             [
                 _ASSEMBLY_HEADER,
                 ["GCA_000000001.1", "latest", "SAMN_ATB_REG", "PRJNA1"],
                 ["GCA_000000002.1", "latest", "SAMN_ATB_UNREG", "PRJNA2"],
+                ["GCA_000000003.1", "latest", "SAMN_ANI_REG", "PRJNA3"],
             ],
         ),
-        "refseq": _write_report(
+        "refseq": write_tsv(
             tmp_path / "assembly_summary_refseq.txt",
             [_ASSEMBLY_HEADER, ["GCF_000000001.1", "latest", "SAMN_NCBI", "PRJNA224116"]],
         ),
@@ -189,8 +215,14 @@ def _cli_args(inputs: dict[str, Path], out: Path) -> list[str]:
         "accessions",
         "--id-lists-dir",
         str(inputs["id_lists_dir"]),
+        "--ani",
+        str(inputs["ani"]),
         "--atb",
         str(inputs["atb"]),
+        "--nodes-dmp",
+        str(inputs["nodes_dmp"]),
+        "--merged-dmp",
+        str(inputs["merged_dmp"]),
         "--output-dir",
         str(out / "sequence_accessions"),
     ]
@@ -200,7 +232,7 @@ def _cli_args(inputs: dict[str, Path], out: Path) -> list[str]:
     return args
 
 
-def test_cli_filters_every_report_by_id_lists_and_registered_atb_scope(
+def test_cli_filters_every_report_by_id_lists_and_registered_genome_results(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
     out = tmp_path / "out"
@@ -218,7 +250,8 @@ def test_cli_filters_every_report_by_id_lists_and_registered_atb_scope(
         "accession\tsra_bioproject_accessions\nSAMN_ATB_REG\tPRJEB2\nSAMN_NCBI\tPRJEB0,PRJEB1\n"
     )
     assert _read_gz(output_dir / "genbank_assemblies.tsv.gz") == (
-        "accession\tgenbank_assembly_accessions\nSAMN_ATB_REG\tGCA_000000001.1\n"
+        "accession\tgenbank_assembly_accessions\n"
+        "SAMN_ANI_REG\tGCA_000000003.1\nSAMN_ATB_REG\tGCA_000000001.1\n"
     )
     assert _read_gz(output_dir / "refseq_assemblies.tsv.gz") == (
         "accession\trefseq_assembly_accessions\nSAMN_NCBI\tGCF_000000001.1\n"
@@ -228,6 +261,20 @@ def test_cli_filters_every_report_by_id_lists_and_registered_atb_scope(
         assert manifest.file.name == inputs[key].name
         assert manifest.file.sha256 == sha256_file(inputs[key])
     assert (out / "prepare_accessions.log").is_file()
+
+
+def test_cli_rejects_id_lists_written_for_another_registry(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path], inputs: dict[str, Path]
+) -> None:
+    write_tsv(inputs["id_lists_dir"] / "summary.tsv", [["taxon_key"], ["ecoli"]])
+    out = tmp_path / "out"
+
+    assert main(_cli_args(inputs, out)) == 1
+
+    assert "do not match the taxon registry" in (out / "prepare_accessions.log").read_text(
+        encoding="utf-8"
+    )
+    assert not (out / "sequence_accessions").exists()
 
 
 def test_cli_reads_and_writes_only_the_selected_reports(
@@ -248,7 +295,7 @@ def test_cli_reads_and_writes_only_the_selected_reports(
 
 
 def test_cli_keeps_the_previous_outputs_of_a_report_that_fails(
-    tmp_path: Path, inputs: dict[str, Path]
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path], inputs: dict[str, Path]
 ) -> None:
     out = tmp_path / "out"
     assert main(_cli_args(inputs, out)) == 0
@@ -257,7 +304,7 @@ def test_cli_keeps_the_previous_outputs_of_a_report_that_fails(
         out / "manifests" / "genbank.yaml",
     ]
     previous = [path.read_bytes() for path in genbank_outputs]
-    _write_report(inputs["genbank"], [["# no header row"]])
+    write_tsv(inputs["genbank"], [["# no header row"]])
 
     assert main([*_cli_args(inputs, out), "--reports", "genbank"]) == 1
 

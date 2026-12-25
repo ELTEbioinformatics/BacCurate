@@ -1,4 +1,4 @@
-"""Build the BioSample index from ID lists, ATB metadata, and sequence accessions."""
+"""Build the BioSample index from ID lists, genome results, and sequence accessions."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.paths import TAXA_YAML
-from baccurate.preparation.atb import load_atb_index_data
+from baccurate.preparation.prerequisites import require_files
+from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.biosample_index import (
     BiosampleIndexInputs,
@@ -24,7 +24,6 @@ from baccurate.provenance.biosample_index import (
 )
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
-from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 from baccurate.taxon_registry.species_label_matching import NA
 
 log = logging.getLogger(__name__)
@@ -37,7 +36,9 @@ MANIFEST_LABELS = {
     "genbank": "GenBank Assembly",
     "refseq": "RefSeq Assembly",
     "atb": "AllTheBacteria",
+    "ani": "NCBI ANI",
 }
+MULTI_FILE_MANIFESTS = frozenset({"taxonomy", "ani"})
 
 SEQUENCE_ACCESSION_INTERMEDIATES = (
     ("sra_runs.tsv.gz", "sra_run_accessions"),
@@ -49,6 +50,8 @@ SEQUENCE_ACCESSION_INTERMEDIATES = (
 COLUMNS = [
     "accession",
     "taxon_biosample",
+    "ani_species",
+    "ani_taxid",
     "in_atb",
     "atb_species",
     "atb_hq",
@@ -58,32 +61,13 @@ COLUMNS = [
 ]
 
 
-def load_prepared_taxon_keys(summary_path: Path) -> list[str]:
-    """Read taxon keys in summary order."""
-    summary = pd.read_csv(summary_path, sep="\t", dtype=str, keep_default_na=False)
-    if "taxon_key" not in summary.columns:
-        raise ValueError(f"{summary_path}: expected a taxon_key column")
-    if "status" in summary.columns:
-        incomplete = summary.loc[summary["status"] != "ok", "taxon_key"].tolist()
-        if incomplete:
-            log.warning(
-                "Summary flags incomplete taxon-key fetch(es). re-fetch: %s",
-                ", ".join(incomplete),
-            )
-    return summary["taxon_key"].tolist()
-
-
 def load_taxonomy_branch(
-    id_lists_dir: Path,
-    taxon_keys: list[str],
+    id_lists: dict[str, Path],
 ) -> tuple[pd.DataFrame, tuple[FileDigest, ...]]:
-    """Load taxon-key TSVs, skipping missing files and keeping the first match on overlap."""
+    """Load taxon-key TSVs, keeping the first match on overlap."""
     frames = []
     digests: list[FileDigest] = []
-    for taxon_key in taxon_keys:
-        f = id_lists_dir / f"{taxon_key}.tsv"
-        if not f.exists():
-            continue
+    for taxon_key, f in id_lists.items():
         file_sha256 = sha256_file(f)
         log.info("id_lists file: %s | sha256: %s", f, file_sha256)
         digests.append(FileDigest(name=f"id_lists/{taxon_key}.tsv", sha256=file_sha256))
@@ -140,7 +124,9 @@ def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, Mani
     records: dict[str, ManifestRecord] = {}
     for key in MANIFEST_LABELS:
         manifest_path = manifest_paths[key]
-        manifest_type = MultiFileSnapshotManifest if key == "taxonomy" else SnapshotManifest
+        manifest_type = (
+            MultiFileSnapshotManifest if key in MULTI_FILE_MANIFESTS else SnapshotManifest
+        )
         manifest = manifest_type.load(manifest_path)
         manifest_sha256 = sha256_file(manifest_path)
         log.info(
@@ -185,22 +171,28 @@ def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, Mani
 def build(
     *,
     id_lists_dir: Path,
-    atb_path: Path,
+    scope_inputs: ScopeInputs,
     sequence_accessions_dir: Path,
     output_path: Path,
     manifest_paths: dict[str, Path],
-    taxon_registry: TaxonRegistry,
-    taxa_yaml_path: Path = TAXA_YAML,
     provenance_path: Path | None = None,
 ) -> None:
     """Write the index (gzipped if .gz); manifest_paths is keyed by MANIFEST_LABELS."""
     log.info("run date: %s", date.today().isoformat())
     log.info("id_lists dir:  %s", id_lists_dir)
-    taxa_yaml_sha256 = sha256_file(taxa_yaml_path)
-    log.info("taxa.yaml: %s | sha256: %s", taxa_yaml_path, taxa_yaml_sha256)
-    atb_sha256 = sha256_file(atb_path)
-    log.info("atb_metadata:  %s", atb_path)
-    log.info("  sha256: %s", atb_sha256)
+    summary_path = id_lists_dir / "summary.tsv"
+    require_files(
+        scope_inputs.taxa_yaml_path,
+        scope_inputs.ani_path,
+        scope_inputs.atb_path,
+        scope_inputs.nodes_dmp,
+        summary_path,
+        *manifest_paths.values(),
+        *(sequence_accessions_dir / filename for filename, _ in SEQUENCE_ACCESSION_INTERMEDIATES),
+    )
+    taxon_registry = scope_inputs.taxon_registry
+    taxa_yaml_sha256 = sha256_file(scope_inputs.taxa_yaml_path)
+    log.info("taxa.yaml: %s | sha256: %s", scope_inputs.taxa_yaml_path, taxa_yaml_sha256)
     manifest_records = _load_and_check_manifests(manifest_paths)
 
     loaded = {
@@ -210,19 +202,18 @@ def build(
     sequence_accessions_by_column = {column: series for column, (series, _) in loaded.items()}
     sequence_accession_digests = tuple(digest for _, digest in loaded.values())
 
-    summary_path = id_lists_dir / "summary.tsv"
     summary_sha256 = sha256_file(summary_path)
     log.info("id_lists summary: %s | sha256: %s", summary_path, summary_sha256)
-    taxon_keys = load_prepared_taxon_keys(summary_path)
-    tax, id_list_digests = load_taxonomy_branch(id_lists_dir, taxon_keys)
+    tax, id_list_digests = load_taxonomy_branch(find_id_lists(id_lists_dir, taxon_registry, log))
     tax_acc = set(tax["accession"])
 
-    registered_atb_acc, atb_by_acc = load_atb_index_data(atb_path, taxon_registry, tax_acc)
-    log.info("ATB registered accessions: %d", len(registered_atb_acc))
-
-    scope = sorted(tax_acc | registered_atb_acc)
+    closure, taxonomy_sha256_by_path = build_closure(scope_inputs, log)
+    accessions, ani_by_acc, atb_by_acc, genome_result_sha256_by_path = load_scope(
+        tax_acc, scope_inputs=scope_inputs, closure=closure, log=log
+    )
+    scope = sorted(accessions)
     if not scope:
-        raise ValueError("no taxonomy id_lists and no registered ATB accessions found")
+        raise ValueError("no BioSample has a registered BioSample taxon or genome result")
 
     org_by_acc = dict(zip(tax["accession"], tax["organism_value"], strict=True))
     bio_by_acc = dict(zip(tax["accession"], tax["taxon_biosample"], strict=True))
@@ -230,6 +221,12 @@ def build(
 
     df = pd.DataFrame({"accession": scope})
     df["taxon_biosample"] = df["accession"].map(bio_by_acc).fillna(NA)
+    df["ani_species"] = [
+        NA if (species := ani_by_acc.get(acc)) is None else species.name for acc in scope
+    ]
+    df["ani_taxid"] = [
+        NA if (species := ani_by_acc.get(acc)) is None else str(species.taxid) for acc in scope
+    ]
     df["in_atb"] = ["true" if acc in atb_by_acc else "false" for acc in scope]
     df["atb_species"] = [
         NA if (entry := atb_by_acc.get(acc)) is None else entry.atb_species for acc in scope
@@ -241,18 +238,11 @@ def build(
         df[column] = df["accession"].map(accessions_by_biosample).fillna(NA)
     df = df[COLUMNS]
 
-    in_atb_acc = set(atb_by_acc)
-    log.info(
-        "index rows: %d | taxonomy-only: %d | atb-only: %d | both: %d",
-        len(df),
-        len(tax_acc - in_atb_acc),
-        len(in_atb_acc - tax_acc),
-        len(tax_acc & in_atb_acc),
-    )
     atb_hq_counts = df["atb_hq"].value_counts()
     log.info(
-        "in_atb=true: %d | atb_species != NA: %d | atb_hq=true: %d | atb_hq=false: %d | "
-        "atb_hq=NA: %d | taxon_biosample=NA (atb-only): %d",
+        "ani_species != NA: %d | in_atb=true: %d | atb_species != NA: %d | atb_hq=true: %d | "
+        "atb_hq=false: %d | atb_hq=NA: %d | taxon_biosample=NA: %d",
+        int((df["ani_species"] != NA).sum()),
         int((df["in_atb"] == "true").sum()),
         int((df["atb_species"] != NA).sum()),
         int(atb_hq_counts.get("true", 0)),
@@ -281,7 +271,18 @@ def build(
             manifests=manifest_records,
             inputs=BiosampleIndexInputs(
                 taxa_yaml_sha256=taxa_yaml_sha256,
-                atb_metadata=FileDigest(name=atb_path.name, sha256=atb_sha256),
+                atb_metadata=FileDigest(
+                    name=scope_inputs.atb_path.name,
+                    sha256=genome_result_sha256_by_path[scope_inputs.atb_path],
+                ),
+                ani_species_table=FileDigest(
+                    name=scope_inputs.ani_path.name,
+                    sha256=genome_result_sha256_by_path[scope_inputs.ani_path],
+                ),
+                taxonomy_dumps=tuple(
+                    FileDigest(name=path.name, sha256=sha256)
+                    for path, sha256 in taxonomy_sha256_by_path.items()
+                ),
                 id_lists_summary=FileDigest(name="id_lists/summary.tsv", sha256=summary_sha256),
                 id_lists=id_list_digests,
                 sequence_accessions=sequence_accession_digests,
@@ -296,11 +297,10 @@ def build(
 def prepare(
     *,
     id_lists_dir: Path,
-    atb_path: Path,
+    scope_inputs: ScopeInputs,
     sequence_accessions_dir: Path,
     output_path: Path,
     manifest_paths: dict[str, Path],
-    taxa_yaml_path: Path = TAXA_YAML,
     provenance_path: Path | None = None,
     log_dir: Path | None = None,
 ) -> int:
@@ -311,12 +311,10 @@ def prepare(
         try:
             build(
                 id_lists_dir=id_lists_dir,
-                atb_path=atb_path,
+                scope_inputs=scope_inputs,
                 sequence_accessions_dir=sequence_accessions_dir,
                 output_path=output_path,
                 manifest_paths=manifest_paths,
-                taxon_registry=load_taxon_registry(taxa_yaml_path),
-                taxa_yaml_path=taxa_yaml_path,
                 provenance_path=provenance_path,
             )
         except (OSError, ValueError, EOFError, zlib.error) as error:

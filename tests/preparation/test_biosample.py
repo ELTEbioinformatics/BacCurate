@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 from lxml import etree
 
-from baccurate.preparation import biosample
+from baccurate.preparation import ani, biosample, scope
 from baccurate.preparation.cli import main
+from baccurate.preparation.scope import ScopeInputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.taxon_registry.registry import TaxonRegistry
@@ -23,50 +24,68 @@ _RECORDS = [
     ("SAMN_RETIRED", "11", "Escherichia coli"),
     ("SAMN_SECOND_SEED", "620", "Shigella"),
     ("SAMN_ATB_ONLY", "999", "Unclassified"),
+    ("SAMN_ANI_ONLY", "999", "Unclassified"),
     ("SAMN_OUT", "999", "Unclassified"),
     ("SAMN_ACINETO", "470", "Acinetobacter baumannii"),
 ]
 
 
+@pytest.fixture(autouse=True)
+def _fixture_registry(
+    monkeypatch: pytest.MonkeyPatch, fixture_taxon_registry: TaxonRegistry
+) -> None:
+    monkeypatch.setattr(scope, "load_taxon_registry", lambda _path: fixture_taxon_registry)
+
+
 @pytest.fixture
 def inputs(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> dict[str, Path]:
-    atb_path = tmp_path / "atb.tsv"
-    atb_path.write_text(
-        "accession\tatb_species\tatb_hq\n"
-        "SAMN_ATB_ONLY\tEscherichia coli\ttrue\n"
-        "SAMN_OUT\tSalmonella enterica\ttrue\n",
-        encoding="utf-8",
-    )
     return {
         "dump_path": write_biosample_dump(tmp_path / "biosample_set.xml.gz", _RECORDS),
-        "atb_path": atb_path,
+        "ani_path": write_tsv(
+            tmp_path / "ani.tsv.gz",
+            [
+                list(ani.ANI_SPECIES_COLUMNS),
+                ["SAMN_ANI_ONLY", "GCA_1.1", "562", "Escherichia coli", "98"],
+            ],
+        ),
+        "atb_path": write_tsv(
+            tmp_path / "atb.tsv",
+            [
+                ["accession", "atb_species", "atb_hq"],
+                ["SAMN_ATB_ONLY", "Escherichia coli", "true"],
+                ["SAMN_OUT", "Salmonella enterica", "true"],
+            ],
+        ),
         "nodes_dmp": write_dmp(tmp_path / "nodes.dmp", _NODES),
         "merged_dmp": write_dmp(tmp_path / "merged.dmp", _MERGED),
     }
 
 
-def _build(inputs: dict[str, Path], out: Path, taxon_registry: TaxonRegistry) -> None:
+def _build(inputs: dict[str, Path], out: Path) -> None:
     biosample.build(
-        **inputs,
+        dump_path=inputs["dump_path"],
+        scope_inputs=ScopeInputs(
+            **{key: path for key, path in inputs.items() if key != "dump_path"}
+        ),
         id_lists_dir=out / "id_lists",
         subset_path=out / "biosamples.xml.gz",
         manifest_path=out / "biosample.yaml",
         dump_manifest_path=out / "biosample_dump.yaml",
         retrieved_on=date(2026, 1, 2),
-        taxon_registry=taxon_registry,
     )
 
 
 def test_build_writes_id_lists_summary_subset_and_manifests(
-    tmp_path: Path, inputs: dict[str, Path], fixture_taxon_registry: TaxonRegistry
+    tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
     out = tmp_path / "out"
 
-    _build(inputs, out, fixture_taxon_registry)
+    _build(inputs, out)
 
     records = {record[0]: record for record in _RECORDS}
     id_lists = {
@@ -110,12 +129,11 @@ def test_build_writes_id_lists_summary_subset_and_manifests(
 def test_build_records_the_sha256_of_a_plain_xml_dump(
     tmp_path: Path,
     inputs: dict[str, Path],
-    fixture_taxon_registry: TaxonRegistry,
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> None:
     inputs["dump_path"] = write_biosample_dump(tmp_path / "biosample_set.xml", _RECORDS)
 
-    _build(inputs, tmp_path / "out", fixture_taxon_registry)
+    _build(inputs, tmp_path / "out")
 
     manifest = SnapshotManifest.load(tmp_path / "out" / "biosample_dump.yaml")
     assert manifest.file.sha256 == sha256_file(inputs["dump_path"])
@@ -124,12 +142,11 @@ def test_build_records_the_sha256_of_a_plain_xml_dump(
 def test_build_keeps_previous_outputs_when_a_later_write_fails(
     tmp_path: Path,
     inputs: dict[str, Path],
-    fixture_taxon_registry: TaxonRegistry,
     monkeypatch: pytest.MonkeyPatch,
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
 ) -> None:
     out = tmp_path / "out"
-    _build(inputs, out, fixture_taxon_registry)
+    _build(inputs, out)
     before = {path: path.read_bytes() for path in out.rglob("*") if path.is_file()}
     write_biosample_dump(inputs["dump_path"], _RECORDS[:1])
 
@@ -143,7 +160,7 @@ def test_build_keeps_previous_outputs_when_a_later_write_fails(
     monkeypatch.setattr(SnapshotManifest, "write", fail_derived_manifest_write)
 
     with pytest.raises(OSError, match="disk full"):
-        _build(inputs, out, fixture_taxon_registry)
+        _build(inputs, out)
 
     assert {path: path.read_bytes() for path in out.rglob("*") if path.is_file()} == before
 
@@ -153,6 +170,8 @@ def _prepare(inputs: dict[str, Path], out: Path, *extra: str) -> int:
         [
             "biosample",
             str(inputs["dump_path"]),
+            "--ani",
+            str(inputs["ani_path"]),
             "--atb",
             str(inputs["atb_path"]),
             "--nodes-dmp",
@@ -172,48 +191,42 @@ def _prepare(inputs: dict[str, Path], out: Path, *extra: str) -> int:
     )
 
 
-@pytest.mark.usefixtures("fixture_registry")
-def test_prepare_biosample_dates_the_snapshot_by_the_dump_modification_time(
+def test_prepare_biosample_dates_snapshot_from_mtime_and_logs_input_digests(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
     modified = datetime(2025, 5, 31, 23, 30, tzinfo=UTC).timestamp()
     os.utime(inputs["dump_path"], (modified, modified))
+    out = tmp_path / "out"
 
-    assert _prepare(inputs, tmp_path / "out") == 0
+    assert _prepare(inputs, out) == 0
 
-    manifest = SnapshotManifest.load(tmp_path / "out" / "biosample_dump.yaml")
+    manifest = SnapshotManifest.load(out / "biosample_dump.yaml")
     assert manifest.retrieved_on == date(2025, 5, 31)
-
-
-@pytest.mark.usefixtures("fixture_registry")
-def test_prepare_biosample_logs_the_sha256_of_every_input(
-    tmp_path: Path, inputs: dict[str, Path]
-) -> None:
-    assert _prepare(inputs, tmp_path / "out") == 0
-
-    log_text = (tmp_path / "out" / "prepare_biosample.log").read_text(encoding="utf-8")
+    log_text = (out / "prepare_biosample.log").read_text(encoding="utf-8")
     for path in inputs.values():
         assert sha256_file(path) in log_text
 
 
-@pytest.mark.usefixtures("fixture_registry")
-def test_prepare_biosample_logs_and_returns_nonzero_on_missing_atb(
+def test_prepare_biosample_reports_missing_prerequisites_together(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
-    inputs["atb_path"] = tmp_path / "missing.tsv"
+    missing = [inputs[key] for key in ("dump_path", "nodes_dmp", "ani_path", "atb_path")]
+    for path in missing:
+        path.unlink()
     out = tmp_path / "out"
 
     assert _prepare(inputs, out) == 1
 
-    assert sorted(path.name for path in out.iterdir()) == ["prepare_biosample.log"]
-    assert "missing.tsv" in (out / "prepare_biosample.log").read_text(encoding="utf-8")
+    assert [path.name for path in out.iterdir()] == ["prepare_biosample.log"]
+    log_text = (out / "prepare_biosample.log").read_text(encoding="utf-8")
+    assert f"missing prerequisites: {', '.join(map(str, missing))}" in log_text
 
 
-@pytest.mark.usefixtures("fixture_registry")
 def test_prepare_biosample_without_subset_writes_only_id_lists_and_dump_manifest(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
-    inputs["atb_path"] = tmp_path / "missing.tsv"
+    inputs["ani_path"].unlink()
+    inputs["atb_path"].unlink()
     out = tmp_path / "out"
 
     assert _prepare(inputs, out, "--no-subset") == 0

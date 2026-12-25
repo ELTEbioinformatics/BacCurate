@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import os
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -19,17 +20,11 @@ _SPECIES_CALL = ["SAMN1", "Escherichia coli", "Escherichia coli", "T"]
 _ATB_METADATA_HEADER = list(atb.ATB_METADATA_COLUMNS)
 
 
-def _write_tsv(path: Path, header: list[str], rows: list[list[str]]) -> Path:
-    text = "".join("\t".join(row) + "\n" for row in [header, *rows])
-    if path.suffix == ".gz":
-        path.write_bytes(gzip.compress(text.encode("utf-8")))
-    else:
-        path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _write_species_calls(path: Path, rows: list[list[str]]) -> Path:
-    return _write_tsv(path, _SPECIES_CALLS_HEADER, rows)
+@pytest.fixture
+def write_species_calls(
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+) -> Callable[[Path, list[list[str]]], Path]:
+    return lambda path, rows: write_tsv(path, [_SPECIES_CALLS_HEADER, *rows])
 
 
 def _build(input_path: Path, output_path: Path, manifest_path: Path) -> None:
@@ -55,8 +50,10 @@ def _prepare_atb(input_path: Path, output_path: Path, manifest_path: Path) -> in
     )
 
 
-def test_build_normalizes_every_species_call_and_records_the_snapshot(tmp_path: Path) -> None:
-    input_path = _write_species_calls(
+def test_build_normalizes_every_species_call_and_records_the_snapshot(
+    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    input_path = write_species_calls(
         tmp_path / "species_calls.tsv.gz",
         [
             ["SAMN2", "Escherichia coli", "Escherichia coli", "T"],
@@ -85,8 +82,10 @@ def test_build_normalizes_every_species_call_and_records_the_snapshot(tmp_path: 
     )
 
 
-def test_build_output_is_byte_identical_across_runs(tmp_path: Path) -> None:
-    input_path = _write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+def test_build_output_is_byte_identical_across_runs(
+    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
 
     _build(input_path, tmp_path / "first.tsv.gz", tmp_path / "first.yaml")
     _build(input_path, tmp_path / "second.tsv.gz", tmp_path / "second.yaml")
@@ -99,8 +98,14 @@ def test_build_output_is_byte_identical_across_runs(tmp_path: Path) -> None:
         assert stream.mtime == 0
 
 
-def _assert_rejected(tmp_path: Path, header: list[str], rows: list[list[str]], match: str) -> None:
-    input_path = _write_tsv(tmp_path / "species_calls.tsv.gz", header, rows)
+def _assert_rejected(
+    tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    header: list[str],
+    rows: list[list[str]],
+    match: str,
+) -> None:
+    input_path = write_tsv(tmp_path / "species_calls.tsv.gz", [header, *rows])
 
     with pytest.raises(ValueError, match=match):
         _build(input_path, tmp_path / "atb.tsv.gz", tmp_path / "atb.yaml")
@@ -108,11 +113,14 @@ def _assert_rejected(tmp_path: Path, header: list[str], rows: list[list[str]], m
     assert [path.name for path in tmp_path.iterdir()] == ["species_calls.tsv.gz"]
 
 
-def test_build_rejects_a_snapshot_without_a_required_column(tmp_path: Path) -> None:
+def test_build_rejects_a_snapshot_without_a_required_column(
+    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path]
+) -> None:
     for column in atb.SPECIES_CALLS_COLUMNS:
         kept = [index for index, name in enumerate(_SPECIES_CALLS_HEADER) if name != column]
         _assert_rejected(
             tmp_path,
+            write_tsv,
             [_SPECIES_CALLS_HEADER[index] for index in kept],
             [[_SPECIES_CALL[index] for index in kept]],
             rf"missing required columns \['{column}'\]",
@@ -146,14 +154,17 @@ def test_build_rejects_a_snapshot_without_a_required_column(tmp_path: Path) -> N
 )
 def test_build_rejects_invalid_species_calls_without_writing(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     rows: list[list[str]],
     match: str,
 ) -> None:
-    _assert_rejected(tmp_path, _SPECIES_CALLS_HEADER, rows, match)
+    _assert_rejected(tmp_path, write_tsv, _SPECIES_CALLS_HEADER, rows, match)
 
 
-def test_build_rejects_non_gzip_output_path(tmp_path: Path) -> None:
-    input_path = _write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+def test_build_rejects_non_gzip_output_path(
+    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
 
     with pytest.raises(ValueError, match=r"must end with \.gz"):
         _build(input_path, tmp_path / "atb.tsv", tmp_path / "atb.yaml")
@@ -163,16 +174,17 @@ def test_build_rejects_non_gzip_output_path(tmp_path: Path) -> None:
 
 def test_build_keeps_existing_outputs_and_cleans_up_temp_files_on_manifest_error(
     tmp_path: Path,
+    write_species_calls: Callable[[Path, list[list[str]]], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output_path = tmp_path / "atb.tsv.gz"
     manifest_path = tmp_path / "atb.yaml"
-    first_input = _write_species_calls(tmp_path / "first.tsv.gz", [_SPECIES_CALL])
+    first_input = write_species_calls(tmp_path / "first.tsv.gz", [_SPECIES_CALL])
     _build(first_input, output_path, manifest_path)
     original_output = output_path.read_bytes()
     original_manifest = manifest_path.read_bytes()
 
-    second_input = _write_species_calls(
+    second_input = write_species_calls(
         tmp_path / "second.tsv.gz",
         [["SAMN2", "Klebsiella pneumoniae", "Klebsiella pneumoniae", "F"]],
     )
@@ -195,8 +207,10 @@ def test_build_keeps_existing_outputs_and_cleans_up_temp_files_on_manifest_error
     ]
 
 
-def test_prepare_atb_dates_the_snapshot_by_the_input_modification_time(tmp_path: Path) -> None:
-    input_path = _write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+def test_prepare_atb_dates_the_snapshot_by_the_input_modification_time(
+    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
     modified = datetime(2025, 5, 31, 23, 30, tzinfo=UTC).timestamp()
     os.utime(input_path, (modified, modified))
 
@@ -206,8 +220,10 @@ def test_prepare_atb_dates_the_snapshot_by_the_input_modification_time(tmp_path:
     assert SnapshotManifest.load(tmp_path / "atb.yaml").retrieved_on == date(2025, 5, 31)
 
 
-def test_prepare_atb_logs_and_returns_nonzero_on_truncated_gzip(tmp_path: Path) -> None:
-    input_path = _write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+def test_prepare_atb_logs_and_returns_nonzero_on_truncated_gzip(
+    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+) -> None:
+    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
     input_path.write_bytes(input_path.read_bytes()[:-10])
     output_path = tmp_path / "out" / "atb.tsv.gz"
     manifest_path = tmp_path / "atb.yaml"
@@ -223,12 +239,13 @@ def test_prepare_atb_logs_and_returns_nonzero_on_truncated_gzip(tmp_path: Path) 
 
 def test_load_atb_index_data_keeps_metadata_for_registered_and_extra_accessions(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     fixture_taxon_registry: TaxonRegistry,
 ) -> None:
-    atb_path = _write_tsv(
+    atb_path = write_tsv(
         tmp_path / "atb.tsv.gz",
-        _ATB_METADATA_HEADER,
         [
+            _ATB_METADATA_HEADER,
             ["SAMN_REG_ONLY", "Acinetobacter baumannii", "true"],
             ["SAMN_REG_BOTH", "Escherichia coli", "false"],
             ["SAMN_EXTRA_OUT", "Salmonella enterica", "true"],
@@ -266,11 +283,12 @@ def test_load_atb_index_data_keeps_metadata_for_registered_and_extra_accessions(
 )
 def test_atb_metadata_rejects_invalid_rows(
     tmp_path: Path,
+    write_tsv: Callable[[Path, list[list[str]]], Path],
     fixture_taxon_registry: TaxonRegistry,
     rows: list[list[str]],
     match: str,
 ) -> None:
-    path = _write_tsv(tmp_path / "invalid.tsv", _ATB_METADATA_HEADER, rows)
+    path = write_tsv(tmp_path / "invalid.tsv", [_ATB_METADATA_HEADER, *rows])
 
     with pytest.raises(ValueError, match=match):
         atb.load_atb_index_data(path, fixture_taxon_registry, ())
