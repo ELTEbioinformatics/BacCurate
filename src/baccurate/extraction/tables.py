@@ -2,13 +2,12 @@
 
 from collections.abc import Iterable
 
-from baccurate.extraction.io import (
+from baccurate.extraction.selection import EXTRACTION_TARGET_ORDER, SelectionDecision
+from baccurate.extraction.taxon_assignment import (
     SEQUENCE_ACCESSION_COLUMNS,
     TAXON_COLUMNS,
     TaxonAssignment,
 )
-from baccurate.extraction.metadata_types import EXTRACTION_TARGET_ORDER
-from baccurate.extraction.selection import SelectionDecision
 from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.targets import (
     LOCATION_NAME_MATCH,

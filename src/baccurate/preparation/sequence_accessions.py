@@ -13,11 +13,10 @@ from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.extraction.bioproject import well_formed_bioproject_accession
+from baccurate.bioproject_accession import well_formed_bioproject_accession
 from baccurate.preparation.ani import MISSING_REPORT_VALUES
-from baccurate.preparation.prerequisites import require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
-from baccurate.preparation.staging import staged_outputs
+from baccurate.preparation.staging import require_files, staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 

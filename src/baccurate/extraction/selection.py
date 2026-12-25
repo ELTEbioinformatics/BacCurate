@@ -11,11 +11,13 @@ from types import MappingProxyType
 from typing import Self, cast
 
 from baccurate.adapters.config_yaml import ConfigError, load_config_mapping
-from baccurate.extraction.metadata_types import EXTRACTION_TARGET_ORDER, TargetMatch
 from baccurate.targets import (
     COLLECTION_DATE_CATEGORY,
     FALLBACK_DATE_CATEGORY,
 )
+
+# Sets the extracted TSV column order in tables.py.
+EXTRACTION_TARGET_ORDER = ("date", "iso", "host", "loc")
 
 _TOKEN_BOUNDARIES = re.compile(r"[\W_]+", re.UNICODE)
 _TARGETS = frozenset(EXTRACTION_TARGET_ORDER)
@@ -23,6 +25,16 @@ _TARGETS = frozenset(EXTRACTION_TARGET_ORDER)
 
 class SelectionConfigError(ConfigError):
     """Raised when the selection config is missing or invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class TargetMatch:
+    """Category is only set for date matches."""
+
+    target: str
+    category: str = ""
+    # Only true for `loc` matches found by value search.
+    matched_by_value: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +205,7 @@ class SelectionConfig:
         )
 
     def evaluate(self, *, attribute: str, value: str) -> SelectionDecision:
-        normalized_attribute = _normalize(attribute)
+        normalized_attribute = normalize_for_matching(attribute)
         normalized_value = _normalize_rejection_value(value)
         presentation_value = _presentation_normalize(value)
         identified = [
@@ -411,7 +423,7 @@ def _compile_value_rejection_rule(
         )
     )
     explanation_prefixes = tuple(
-        _normalize(value)
+        normalize_for_matching(value)
         for value in _normalized_nonempty_string_list(
             path, f"{prefix}.explanation_prefixes", rule.get("explanation_prefixes", [])
         )
@@ -462,7 +474,7 @@ def _decision_values(
         if not isinstance(family, str) or not family:
             raise SelectionConfigError(f"{path}: {prefix} family names must be strings")
         for value in _normalized_nonempty_string_list(path, f"{prefix}.{family}", raw_values):
-            result.append((family, _normalize(value)))
+            result.append((family, normalize_for_matching(value)))
     return result
 
 
@@ -475,13 +487,13 @@ def _compile_discovery(path: Path, target: str, family: object, raw_rule: object
     rule = _mapping(path, prefix, raw_rule)
     _reject_unknown_keys(path, rule, {"tokens", "phrases", "regex"}, prefix)
     tokens = frozenset(
-        _normalize(value)
+        normalize_for_matching(value)
         for value in _normalized_nonempty_string_list(
             path, f"{prefix}.tokens", rule.get("tokens", [])
         )
     )
     phrases = tuple(
-        _normalize(value)
+        normalize_for_matching(value)
         for value in _normalized_nonempty_string_list(
             path, f"{prefix}.phrases", rule.get("phrases", [])
         )
@@ -594,7 +606,7 @@ def _normalized_nonempty_string_list(path: Path, prefix: str, value: object) -> 
     if not isinstance(value, list):
         raise SelectionConfigError(f"{path}: {prefix} must be a list")
     for index, item in enumerate(value):
-        if not isinstance(item, str) or not _normalize(item):
+        if not isinstance(item, str) or not normalize_for_matching(item):
             raise SelectionConfigError(f"{path}: {prefix}[{index}] must be a non-empty string")
     return value
 
@@ -618,7 +630,7 @@ def _reject_unknown_keys(
         raise SelectionConfigError(f"{path}: {config_key}: unknown config key")
 
 
-def _normalize(value: str) -> str:
+def normalize_for_matching(value: str) -> str:
     normalized = _presentation_normalize(value)
     return " ".join(_TOKEN_BOUNDARIES.sub(" ", normalized).split())
 
@@ -631,5 +643,5 @@ def _presentation_normalize(value: str) -> str:
 
 
 def _normalize_rejection_value(value: str) -> str:
-    normalized = _normalize(value)
+    normalized = normalize_for_matching(value)
     return normalized or _presentation_normalize(value)

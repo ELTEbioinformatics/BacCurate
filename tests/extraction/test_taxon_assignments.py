@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from baccurate.extraction.io import GENOME_RESULT_COLUMNS, TaxonAssignment, load_taxon_assignments
+from baccurate.extraction.taxon_assignment import (
+    GENOME_RESULT_COLUMNS,
+    TaxonAssignment,
+    load_taxon_assignments,
+)
 from baccurate.extraction.taxonomy import RegisteredTaxonomy
 from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
 from tests.conftest import create_taxonomy_dumps

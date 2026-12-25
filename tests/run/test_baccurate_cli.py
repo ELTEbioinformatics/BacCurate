@@ -12,7 +12,8 @@ import baccurate.run.invocation as invocation_module
 import baccurate.run.main as main_module
 from baccurate import paths
 from baccurate.adapters.config_yaml import ConfigError
-from baccurate.extraction import COLUMNS, SelectionConfigError
+from baccurate.extraction.selection import SelectionConfigError
+from baccurate.extraction.tables import COLUMNS
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
     provenance_path_for,

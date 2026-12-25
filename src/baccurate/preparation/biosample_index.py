@@ -11,9 +11,8 @@ import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.prerequisites import require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
-from baccurate.preparation.staging import staged_outputs
+from baccurate.preparation.staging import require_files, staged_outputs
 from baccurate.provenance.biosample_index import (
     BiosampleIndexInputs,
     BiosampleIndexOutput,

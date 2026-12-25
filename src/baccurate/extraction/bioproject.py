@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from pathlib import Path
 
 from lxml import etree
 
 from baccurate.adapters.compressed_io import open_binary
-
-BIOPROJECT_ACCESSION_PATTERN = re.compile(r"PRJ[DEN][A-Z][0-9]+")
-
-
-def well_formed_bioproject_accession(value: str | None) -> str:
-    candidate = (value or "").strip()
-    return candidate if BIOPROJECT_ACCESSION_PATTERN.fullmatch(candidate) else ""
+from baccurate.bioproject_accession import well_formed_bioproject_accession
 
 
 def resolve_bioproject_accessions(

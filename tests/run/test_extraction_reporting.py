@@ -8,12 +8,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from baccurate.extraction import (
-    ExtractionReport,
-    SelectionCounters,
-    TaxonMatch,
-    TaxonSource,
-)
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.taxon_assignment import TaxonSource
+from baccurate.extraction.taxonomy import TaxonMatch
+from baccurate.extraction.xml import SelectionCounters
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.report import (
     INDEX_SNAPSHOT_MANIFESTS,

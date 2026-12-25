@@ -6,7 +6,7 @@ from time import monotonic
 
 from baccurate import paths
 from baccurate.adapters.progress import progress_context
-from baccurate.extraction import run_extraction
+from baccurate.extraction.extract import run_extraction
 from baccurate.run.dataset_builder import DatasetBuilder, DatasetBuildRequest
 from baccurate.run.invocation import resolve_invocation
 from baccurate.run.logging import LIFECYCLE_LOGGER_NAME, configure_run_logging

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from baccurate.extraction import COLUMNS
+from baccurate.extraction.tables import COLUMNS
 from baccurate.provenance.extracted_metadata import (
     ExtractedMetadataProvenance,
     provenance_path_for,

@@ -16,14 +16,14 @@ from time import monotonic
 from typing import Literal
 
 from baccurate.adapters.llm.diagnostics import LLMObservability
-from baccurate.extraction import (
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.taxon_assignment import (
     TAXON_COLUMNS,
-    ExtractionReport,
-    TaxonMatch,
     TaxonSource,
     require_columns,
     validate_taxon_values,
 )
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.paths import (
     DEFAULT_ANI_MANIFEST_PATH,
     DEFAULT_ATB_MANIFEST_PATH,

@@ -12,14 +12,14 @@ from pathlib import Path
 
 from baccurate import paths
 from baccurate.extraction.bioproject import resolve_bioproject_accessions
-from baccurate.extraction.io import (
+from baccurate.extraction.manual_review import ReviewWorklists
+from baccurate.extraction.selection import SelectionConfig
+from baccurate.extraction.tables import COLUMNS, INTERMEDIATE_COLUMNS, extracted_metadata_row
+from baccurate.extraction.taxon_assignment import (
     TaxonAssignment,
     TaxonSource,
     load_taxon_assignments,
 )
-from baccurate.extraction.manual_review import ReviewWorklists
-from baccurate.extraction.selection import SelectionConfig
-from baccurate.extraction.tables import COLUMNS, INTERMEDIATE_COLUMNS, extracted_metadata_row
 from baccurate.extraction.taxonomy import RegisteredTaxonomy, TaxonMatch
 from baccurate.extraction.xml import BioProjectLink, SelectionCounters, process_biosample_xml
 from baccurate.provenance.extracted_metadata import (

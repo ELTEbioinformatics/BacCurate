@@ -7,17 +7,14 @@ import re
 from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from lxml import etree
 
 from baccurate.adapters.compressed_io import open_binary
-from baccurate.extraction.bioproject import well_formed_bioproject_accession
-from baccurate.extraction.selection import _normalize
+from baccurate.bioproject_accession import well_formed_bioproject_accession
+from baccurate.extraction.selection import SelectionDecision, normalize_for_matching
 from baccurate.taxon_registry.species_label_matching import NA
-
-if TYPE_CHECKING:
-    from baccurate.extraction.selection import SelectionDecision
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +108,7 @@ def _iter_biosample_pairs_with_xml_element(
             continue
         value = attr_elem.text
         if attr_name and value:
-            key = (_normalize(attr_name), _normalize(value))
+            key = (normalize_for_matching(attr_name), normalize_for_matching(value))
             if key not in seen:
                 seen.add(key)
                 yield attr_name, value, "attribute"

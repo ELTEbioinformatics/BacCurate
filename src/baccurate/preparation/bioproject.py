@@ -7,8 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.prerequisites import require_files
-from baccurate.preparation.staging import staged_outputs
+from baccurate.preparation.staging import require_files, staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 

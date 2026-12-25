@@ -9,16 +9,16 @@ from typing import Any, Protocol
 
 import pytest
 
-import baccurate.extraction as extraction
 from baccurate import paths
-from baccurate.extraction import (
+from baccurate.extraction import extract
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.selection import SelectionConfig
+from baccurate.extraction.taxon_assignment import (
+    GENOME_RESULT_COLUMNS,
     SEQUENCE_ACCESSION_COLUMNS,
-    ExtractionReport,
-    SelectionConfig,
-    TaxonMatch,
     TaxonSource,
 )
-from baccurate.extraction.io import GENOME_RESULT_COLUMNS
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.provenance.extracted_metadata import (
     provenance_path_for,
     validate_extracted_metadata,
@@ -42,7 +42,7 @@ def run_extraction(**kwargs: Any) -> ExtractionReport:
         "selection_config",
         SelectionConfig.load(ROOT / "config" / "selection.yaml"),
     )
-    return extraction.run_extraction(**kwargs)
+    return extract.run_extraction(**kwargs)
 
 
 def _configure_internal_paths(

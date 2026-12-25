@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from baccurate.extraction import SelectionConfig
+from baccurate.extraction.selection import SelectionConfig
 from baccurate.standardization.host import HostConfig
 from baccurate.standardization.isolation_source_config import (
     IsolationSourceConfig,
