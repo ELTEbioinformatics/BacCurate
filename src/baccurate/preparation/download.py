@@ -21,114 +21,39 @@ from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 CHUNK_SIZE = 256 * 1024
 DEFAULT_TIMEOUT = httpx.Timeout(connect=30.0, read=60.0, write=30.0, pool=30.0)
 
-SNAPSHOT_NAMES: tuple[str, ...] = (
-    "biosample",
-    "bioproject",
-    "atb",
-    "ani",
-    "genbank",
-    "refseq",
-    "sra",
-    "taxonomy",
-)
-
 
 @dataclass(frozen=True, slots=True)
-class FileSnapshot:
-    """Single-file upstream snapshot downloaded directly to destination."""
+class DownloadSpec:
+    """Upstream snapshot download spec.
+
+    url is a file URL, a directory prefix when files has multiple entries,
+    or a zip URL when is_archive is True.
+    """
 
     name: str
     url: str
-    destination: Path
-
-    @property
-    def output_paths(self) -> tuple[Path, ...]:
-        return (self.destination,)
-
-
-@dataclass(frozen=True, slots=True)
-class ArchiveSnapshot:
-    """Zip archive snapshot whose selected members are extracted to local paths."""
-
-    name: str
-    url: str
-    members: tuple[tuple[str, Path], ...]
-
-    @property
-    def output_paths(self) -> tuple[Path, ...]:
-        return tuple(destination for _, destination in self.members)
-
-
-@dataclass(frozen=True, slots=True)
-class MultiFileSnapshot:
-    """Files released together in one upstream directory, each downloaded to a local path."""
-
-    name: str
-    url: str
-    members: tuple[tuple[str, Path], ...]
-
-    @property
-    def output_paths(self) -> tuple[Path, ...]:
-        return tuple(destination for _, destination in self.members)
-
-
-DownloadSpec = FileSnapshot | ArchiveSnapshot | MultiFileSnapshot
-
-
-def _required_url(key: str) -> str:
-    url = SNAPSHOTS[key].url
-    if url is None:
-        raise ValueError(f"snapshot {key!r} has no download URL")
-    return url
+    files: tuple[Path, ...]
+    is_archive: bool = False
 
 
 def build_specs(paths: PreparationPaths | None = None) -> dict[str, DownloadSpec]:
     """Return download specs for the upstream snapshots mapped to the given preparation paths."""
     active_paths = snapshots.DEFAULT_PREPARATION_PATHS if paths is None else paths
-    biosample_dump_path = active_paths.snapshot_path("biosample_dump")
-    bioproject_path = active_paths.snapshot_path("bioproject")
-    return {
-        "biosample": FileSnapshot(
-            name="biosample",
-            url=f"{_required_url('biosample_dump')}{biosample_dump_path.name}",
-            destination=biosample_dump_path,
-        ),
-        "bioproject": FileSnapshot(
-            name="bioproject",
-            url=f"{_required_url('bioproject')}{bioproject_path.name}",
-            destination=bioproject_path,
-        ),
-        "atb": FileSnapshot(
-            name="atb",
-            url=_required_url("atb"),
-            destination=active_paths.snapshot_path("atb"),
-        ),
-        "ani": MultiFileSnapshot(
-            name="ani",
-            url=_required_url("ani"),
-            members=tuple((path.name, path) for path in active_paths.snapshot_paths("ani")),
-        ),
-        "genbank": FileSnapshot(
-            name="genbank",
-            url=_required_url("genbank"),
-            destination=active_paths.snapshot_path("genbank"),
-        ),
-        "refseq": FileSnapshot(
-            name="refseq",
-            url=_required_url("refseq"),
-            destination=active_paths.snapshot_path("refseq"),
-        ),
-        "sra": FileSnapshot(
-            name="sra",
-            url=_required_url("sra"),
-            destination=active_paths.snapshot_path("sra"),
-        ),
-        "taxonomy": ArchiveSnapshot(
-            name="taxonomy",
-            url=f"{_required_url('taxonomy')}taxdmp.zip",
-            members=tuple((path.name, path) for path in active_paths.snapshot_paths("taxonomy")),
-        ),
-    }
+    specs: dict[str, DownloadSpec] = {}
+    for key, spec in SNAPSHOTS.items():
+        if spec.url is None:
+            continue
+        name = spec.download_name or key
+        specs[name] = DownloadSpec(
+            name=name,
+            url=spec.download_url or spec.url,
+            files=active_paths.snapshot_paths(key),
+            is_archive=spec.download_is_archive,
+        )
+    return specs
+
+
+SNAPSHOT_NAMES: tuple[str, ...] = tuple(build_specs())
 
 
 def _make_client(*, transport: httpx.BaseTransport | None = None) -> httpx.Client:
@@ -184,46 +109,30 @@ def _stream_to_file(
             )
 
 
-def _download_file(
-    client: httpx.Client,
-    spec: FileSnapshot,
-    *,
-    disable_progress: bool | None,
-) -> None:
-    with staged_outputs() as stage:
-        staged_path = stage(spec.destination)
-        _stream_to_file(
-            client,
-            spec.url,
-            staged_path,
-            description=spec.destination.name,
-            disable_progress=disable_progress,
-        )
-
-
 def _download_files(
     client: httpx.Client,
-    spec: MultiFileSnapshot,
+    spec: DownloadSpec,
     *,
     force: bool,
     disable_progress: bool | None,
 ) -> None:
     with staged_outputs() as stage:
-        for file_name, destination in spec.members:
+        for destination in spec.files:
             if destination.is_file() and not force:
                 continue
+            url = f"{spec.url}{destination.name}" if len(spec.files) > 1 else spec.url
             _stream_to_file(
                 client,
-                f"{spec.url}{file_name}",
+                url,
                 stage(destination),
-                description=file_name,
+                description=destination.name,
                 disable_progress=disable_progress,
             )
 
 
 def _download_archive(
     client: httpx.Client,
-    spec: ArchiveSnapshot,
+    spec: DownloadSpec,
     *,
     disable_progress: bool | None,
 ) -> None:
@@ -238,7 +147,8 @@ def _download_archive(
             disable_progress=disable_progress,
         )
         with zipfile.ZipFile(archive_path) as archive, staged_outputs() as stage:
-            for member_name, destination in spec.members:
+            for destination in spec.files:
+                member_name = destination.name
                 try:
                     member_stream = archive.open(member_name)
                 except KeyError as error:
@@ -247,72 +157,30 @@ def _download_archive(
                     shutil.copyfileobj(member_stream, output_stream, length=CHUNK_SIZE)
 
 
-def _resolve_selected(snapshots: Sequence[str] | None) -> tuple[str, ...]:
-    if not snapshots:
-        return SNAPSHOT_NAMES
-    for name in snapshots:
-        if name not in SNAPSHOT_NAMES:
-            raise ValueError(
-                f"unknown snapshot {name!r}; expected one of {', '.join(SNAPSHOT_NAMES)}"
-            )
-    return tuple(dict.fromkeys(snapshots))
-
-
-def download_snapshots(
-    snapshots: Sequence[str] | None = None,
-    *,
-    paths: PreparationPaths | None = None,
-    force: bool = False,
-    client: httpx.Client | None = None,
-    disable_progress: bool | None = None,
-) -> tuple[list[str], list[str]]:
-    """Download the selected upstream snapshots. Returns (downloaded, skipped) names."""
-    selected = _resolve_selected(snapshots)
-    specs = build_specs(paths)
-    downloaded: list[str] = []
-    skipped: list[str] = []
-
-    owns_client = client is None
-    active_client = _make_client() if owns_client else client
-    try:
-        for name in selected:
-            spec = specs[name]
-            if not force and all(path.is_file() for path in spec.output_paths):
-                print(f"Skipping {name} (already exists)")
-                skipped.append(name)
-                continue
-            print(f"Downloading {name} from {spec.url}")
-            if isinstance(spec, ArchiveSnapshot):
-                _download_archive(active_client, spec, disable_progress=disable_progress)
-            elif isinstance(spec, MultiFileSnapshot):
-                _download_files(active_client, spec, force=force, disable_progress=disable_progress)
-            else:
-                _download_file(active_client, spec, disable_progress=disable_progress)
-            downloaded.append(name)
-    finally:
-        if owns_client:
-            active_client.close()
-
-    return downloaded, skipped
-
-
 def prepare(
-    snapshots: Sequence[str] | None = None,
+    snapshot_names: Sequence[str] | None = None,
     *,
     paths: PreparationPaths | None = None,
     force: bool = False,
     client: httpx.Client | None = None,
     disable_progress: bool | None = None,
 ) -> int:
-    """Download upstream snapshots and return the CLI exit status."""
+    """Download the selected upstream snapshots and return the CLI exit status."""
+    selected = tuple(dict.fromkeys(snapshot_names)) if snapshot_names else SNAPSHOT_NAMES
+    specs = build_specs(paths)
+    owns_client = client is None
+    active_client = _make_client() if owns_client else client
     try:
-        download_snapshots(
-            snapshots,
-            paths=paths,
-            force=force,
-            client=client,
-            disable_progress=disable_progress,
-        )
+        for name in selected:
+            spec = specs[name]
+            if not force and all(path.is_file() for path in spec.files):
+                print(f"Skipping {name} (already exists)")
+                continue
+            print(f"Downloading {name} from {spec.url}")
+            if spec.is_archive:
+                _download_archive(active_client, spec, disable_progress=disable_progress)
+            else:
+                _download_files(active_client, spec, force=force, disable_progress=disable_progress)
     except (
         httpx.HTTPError,
         OSError,
@@ -323,4 +191,7 @@ def prepare(
     ) as error:
         print(f"error: download failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        if owns_client:
+            active_client.close()
     return 0

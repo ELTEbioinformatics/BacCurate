@@ -356,7 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.step == "download":
         return download.prepare(
-            snapshots=args.snapshots or None,
+            snapshot_names=args.snapshots or None,
             paths=defaults,
             force=args.force,
         )

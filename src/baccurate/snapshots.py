@@ -27,6 +27,9 @@ class SnapshotSpec:
     run_report_key: str | None = None
     run_report_order: int = 100
     in_taxonomy_dir: bool = False
+    download_name: str | None = None
+    download_url: str | None = None
+    download_is_archive: bool = False
 
     @property
     def is_multi_file(self) -> bool:
@@ -66,6 +69,8 @@ SNAPSHOTS: Mapping[str, SnapshotSpec] = MappingProxyType(
             files=("biosample_set.xml.gz",),
             manifest_file="biosample_dump.yaml",
             snapshot_id_prefix="ncbi-biosample",
+            download_name="biosample",
+            download_url="https://ftp.ncbi.nlm.nih.gov/biosample/biosample_set.xml.gz",
         ),
         "taxonomy": SnapshotSpec(
             key="taxonomy",
@@ -78,6 +83,8 @@ SNAPSHOTS: Mapping[str, SnapshotSpec] = MappingProxyType(
             run_report_key="taxonomy",
             run_report_order=5,
             in_taxonomy_dir=True,
+            download_url="https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdmp.zip",
+            download_is_archive=True,
         ),
         "sra": SnapshotSpec(
             key="sra",
@@ -146,6 +153,7 @@ SNAPSHOTS: Mapping[str, SnapshotSpec] = MappingProxyType(
             manifest_file="bioproject.yaml",
             snapshot_id_prefix="ncbi-bioproject",
             in_index_provenance=False,
+            download_url="https://ftp.ncbi.nlm.nih.gov/bioproject/bioproject.xml.gz",
         ),
     }
 )
