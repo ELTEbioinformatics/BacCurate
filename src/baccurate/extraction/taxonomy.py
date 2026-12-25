@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
-from baccurate import paths
+from baccurate.adapters.taxonomy_dump import read_merged_dmp
 from baccurate.taxon_registry.registry import TaxonRegistry
 
 logger = logging.getLogger(__name__)
@@ -36,16 +36,6 @@ _ABOVE_SPECIES_LINNAEAN_RANKS = frozenset(
 )
 # Interned rank constants prevent retaining millions of duplicate strings from nodes.dmp.
 _CANONICAL_RANKS = {rank: rank for rank in (*_ABOVE_SPECIES_LINNAEAN_RANKS, "species")}
-
-
-def resolve_merged_dmp(nodes_dmp: Path, merged_dmp: Path | None = None) -> Path:
-    """Resolve merged.dmp explicitly, beside nodes.dmp, or from the default taxonomy dir."""
-    if merged_dmp is not None:
-        return merged_dmp
-    sibling = nodes_dmp.parent / "merged.dmp"
-    if sibling.exists():
-        return sibling
-    return paths.DEFAULT_MERGED_DMP
 
 
 def _is_unclassified_container_name(scientific_name: str) -> bool:
@@ -89,23 +79,6 @@ def _read_unclassified_containers(names_dmp: Path) -> frozenset[int]:
             except ValueError:
                 continue
     return frozenset(unclassified)
-
-
-def _read_merged_dmp(merged_dmp: Path) -> dict[int, int]:
-    if not merged_dmp.exists():
-        logger.warning("merged.dmp not found at %s. Retired taxids won't resolve", merged_dmp)
-        return {}
-    merged: dict[int, int] = {}
-    with merged_dmp.open("r", encoding="utf-8") as stream:
-        for line in stream:
-            parts = line.split("|", 2)
-            if len(parts) < 2:
-                continue
-            try:
-                merged[int(parts[0])] = int(parts[1])
-            except ValueError:
-                continue
-    return merged
 
 
 class _LineageSummary(NamedTuple):
@@ -167,14 +140,12 @@ class RegisteredTaxonomy:
         nodes_dmp: Path,
         names_dmp: Path,
         taxon_registry: TaxonRegistry,
-        merged_dmp: Path | None = None,
     ) -> RegisteredTaxonomy:
-        """Load nodes.dmp, names.dmp, and merged.dmp once for an extraction run."""
-        resolved_merged = resolve_merged_dmp(nodes_dmp, merged_dmp)
+        """Load nodes.dmp, names.dmp, and the merged.dmp beside nodes.dmp."""
         logger.info("Loading NCBI taxonomy lookup from %s and %s", nodes_dmp, names_dmp)
         nodes = _read_nodes_dmp(nodes_dmp)
         unclassified = _read_unclassified_containers(names_dmp)
-        merged = _read_merged_dmp(resolved_merged)
+        merged = read_merged_dmp(nodes_dmp.with_name("merged.dmp"), logger)
         return cls(
             nodes=nodes,
             unclassified=unclassified,

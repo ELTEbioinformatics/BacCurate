@@ -1032,7 +1032,7 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
     assert rows["split-genus-via-tree"]["taxon_match"] == "cross_genus_override"
 
 
-def test_extraction_resolves_merged_dmp_fallback_and_warns_when_absent(
+def test_extraction_warns_when_merged_dmp_is_not_beside_nodes_dmp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -1059,17 +1059,6 @@ def test_extraction_resolves_merged_dmp_fallback_and_warns_when_absent(
         columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
     )
 
-    fallback_output = tmp_path / "fallback.tsv"
-    run_extraction(
-        output_path=fallback_output,
-        index_path=index,
-        nodes_dmp=taxonomy_without_merged.nodes_dmp,
-        names_dmp=taxonomy_without_merged.names_dmp,
-    )
-    assert _read_rows(fallback_output)["retired"]["taxon_match"] == "same_genus_override"
-
-    missing_merged = tmp_path / "missing_merged.dmp"
-    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", missing_merged)
     no_merged_output = tmp_path / "no_merged.tsv"
     with caplog.at_level("WARNING", logger="baccurate.extraction.taxonomy"):
         run_extraction(

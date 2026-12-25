@@ -123,20 +123,20 @@ def test_build_rejects_a_snapshot_without_a_required_column(
             write_tsv,
             [_SPECIES_CALLS_HEADER[index] for index in kept],
             [[_SPECIES_CALL[index] for index in kept]],
-            rf"missing required columns \['{column}'\]",
+            rf":1: missing required columns \['{column}'\]",
         )
 
 
 @pytest.mark.parametrize(
     ("rows", "match"),
     [
-        pytest.param([[" ", "Escherichia coli", "Escherichia coli", "T"]], "blank", id="blank"),
+        pytest.param([[" ", "Escherichia coli", "Escherichia coli", "T"]], ":2: blank", id="blank"),
         pytest.param(
             [
                 ["SAMN1", "Escherichia coli", "Escherichia coli", "T"],
                 [" SAMN1", "Escherichia coli", "Escherichia coli", "F"],
             ],
-            "duplicate sample_accession SAMN1",
+            ":3: duplicate sample_accession SAMN1",
             id="duplicate",
         ),
         pytest.param(
@@ -147,7 +147,7 @@ def test_build_rejects_a_snapshot_without_a_required_column(
         pytest.param([["SAMN1", "Escherichia coli", "unknown", "Y"]], "HQ must be", id="hq"),
         pytest.param(
             [["SAMN1", "Escherichia coli"]],
-            "expected 4 columns, got 2",
+            ":2: expected 4 columns, got 2",
             id="missing-columns",
         ),
     ],
@@ -249,7 +249,7 @@ def test_load_atb_index_data_keeps_metadata_for_registered_and_extra_accessions(
             ["SAMN_REG_ONLY", "Acinetobacter baumannii", "true"],
             ["SAMN_REG_BOTH", "Escherichia coli", "false"],
             ["SAMN_EXTRA_OUT", "Salmonella enterica", "true"],
-            ["SAMN_EXTRA_UNKNOWN", "unknown", "true"],
+            ["SAMN_EXTRA_UNKNOWN", NA, "true"],
             ["SAMN_EXCLUDED", 'Candidatus "Foo" bar', "true"],
         ],
     )
@@ -274,7 +274,7 @@ def test_load_atb_index_data_keeps_metadata_for_registered_and_extra_accessions(
                 ["SAMN1", "Escherichia coli", "true"],
                 [" SAMN1 ", "Klebsiella pneumoniae", "false"],
             ],
-            "duplicate accession SAMN1",
+            ":3: duplicate accession SAMN1",
             id="duplicate",
         ),
         pytest.param([["SAMN1", "   ", "true"]], "empty atb_species", id="blank-species"),
@@ -291,4 +291,4 @@ def test_atb_metadata_rejects_invalid_rows(
     path = write_tsv(tmp_path / "invalid.tsv", [_ATB_METADATA_HEADER, *rows])
 
     with pytest.raises(ValueError, match=match):
-        atb.load_atb_index_data(path, fixture_taxon_registry, ())
+        atb.load_atb_index_data(path, fixture_taxon_registry, set())

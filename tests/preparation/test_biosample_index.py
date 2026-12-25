@@ -88,7 +88,7 @@ def setup_inputs(
                 ["accession", "atb_species", "atb_hq"],
                 ["SAMN_BOTH_REG", "Escherichia coli", "true"],
                 ["SAMN_BOTH_OUT", "Salmonella enterica", "false"],
-                ["SAMN_BOTH_UNKNOWN", "unknown", "false"],
+                ["SAMN_BOTH_UNKNOWN", "NA", "false"],
                 ["SAMN_ATB_ONLY_REG", "Acinetobacter baumannii", "true"],
                 ["SAMN_ATB_ONLY_UNREG", "Salmonella enterica", "true"],
                 ["SAMN_ANI_ONLY", "Salmonella enterica", "true"],

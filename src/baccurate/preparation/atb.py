@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import csv
 import logging
 import zlib
-from collections.abc import Collection, Iterator
+from collections.abc import Collection
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from baccurate.adapters.compressed_io import open_deterministic_gzip_text, open_text
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.staging import staged_outputs
+from baccurate.adapters.staging import staged_outputs
+from baccurate.adapters.tsv import iter_tsv_rows
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.taxon_registry.registry import TaxonRegistry
@@ -37,45 +37,15 @@ class AtbEntry(NamedTuple):
     atb_hq: str
 
 
-def _normalized_species(species: str) -> str:
-    return NA if species == "unknown" else species
-
-
-def _read_accession_rows(
-    path: Path,
-    columns: tuple[str, str, str],
-    *,
-    seen_accessions: Collection[str] | None = None,
-) -> Iterator[tuple[int, str, str, str]]:
-    """Yield (line_num, accession, second_value, third_value) keyed by columns[0]."""
-    with open_text(path, newline="") as stream:
-        reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
-        header = next(reader, None) or []
-        missing_columns = [column for column in columns if column not in header]
-        if missing_columns:
-            raise ValueError(f"{path}: missing required columns {missing_columns}")
-        column_count = len(header)
-        accession_column = columns[0]
-        accession_index, second_index, third_index = (header.index(column) for column in columns)
-        local_seen: set[str] | None = None
-        if seen_accessions is None:
-            local_seen = set()
-            seen_accessions = local_seen
-        for row in reader:
-            if len(row) != column_count:
-                raise ValueError(
-                    f"{path}:{reader.line_num}: expected {column_count} columns, got {len(row)}"
-                )
-            accession = row[accession_index].strip()
-            if not accession:
-                raise ValueError(f"{path}:{reader.line_num}: blank {accession_column}")
-            if accession in seen_accessions:
-                raise ValueError(
-                    f"{path}:{reader.line_num}: duplicate {accession_column} {accession}"
-                )
-            if local_seen is not None:
-                local_seen.add(accession)
-            yield reader.line_num, accession, row[second_index], row[third_index]
+def _validated_accession(
+    value: str, seen_accessions: Collection[str], column: str, location: str
+) -> str:
+    accession = value.strip()
+    if not accession:
+        raise ValueError(f"{location}: blank {column}")
+    if accession in seen_accessions:
+        raise ValueError(f"{location}: duplicate {column} {accession}")
+    return accession
 
 
 def _normalize_species_calls(path: Path) -> tuple[dict[str, str], int, int, int]:
@@ -83,19 +53,22 @@ def _normalize_species_calls(path: Path) -> tuple[dict[str, str], int, int, int]
     unknown_rows = 0
     rows_with_species = 0
     hq_rows = 0
-    for line_num, accession, raw_species, flag in _read_accession_rows(
-        path, SPECIES_CALLS_COLUMNS, seen_accessions=rows_by_accession
-    ):
-        if not raw_species.strip():
-            raise ValueError(f"{path}:{line_num}: empty sylph_species")
+    for location, (accession, sylph_species, flag) in iter_tsv_rows(path, SPECIES_CALLS_COLUMNS):
+        accession = _validated_accession(
+            accession, rows_by_accession, SPECIES_CALLS_COLUMNS[0], location
+        )
+        if not sylph_species.strip():
+            raise ValueError(f"{location}: empty sylph_species")
         hq = ATB_HQ_BY_FLAG.get(flag)
         if hq is None:
-            raise ValueError(f"{path}:{line_num}: HQ must be T or F, got {flag!r}")
-        atb_species = _normalized_species(raw_species)
-        if atb_species != raw_species:
+            raise ValueError(f"{location}: HQ must be T or F, got {flag!r}")
+        if sylph_species == "unknown":
+            atb_species = NA
             unknown_rows += 1
-        elif atb_species != NA:
-            rows_with_species += 1
+        else:
+            atb_species = sylph_species
+            if atb_species != NA:
+                rows_with_species += 1
         if hq == "true":
             hq_rows += 1
         rows_by_accession[accession] = f"{accession}\t{atb_species}\t{hq}\n"
@@ -183,28 +156,25 @@ def prepare(
 def load_atb_index_data(
     atb_path: Path,
     taxon_registry: TaxonRegistry,
-    extra_accessions: Collection[str],
+    extra_accessions: set[str],
 ) -> tuple[set[str], dict[str, AtbEntry]]:
     """Return registered ATB accessions, plus metadata for both those and extra_accessions."""
     genus_map, species_map = build_taxon_key_maps(taxon_registry)
     taxon_key_of: dict[str, str] = {}
-    extra_set = (
-        extra_accessions
-        if isinstance(extra_accessions, (set, frozenset))
-        else set(extra_accessions)
-    )
+    seen_accessions: set[str] = set()
     registered_accessions: set[str] = set()
     metadata_by_accession: dict[str, AtbEntry] = {}
 
-    for line_num, accession, raw_species, hq in _read_accession_rows(
-        atb_path, ATB_METADATA_COLUMNS
-    ):
+    for location, (accession, atb_species, hq) in iter_tsv_rows(atb_path, ATB_METADATA_COLUMNS):
+        accession = _validated_accession(
+            accession, seen_accessions, ATB_METADATA_COLUMNS[0], location
+        )
+        seen_accessions.add(accession)
         if hq not in VALID_ATB_HQ:
-            raise ValueError(f"{atb_path}:{line_num}: atb_hq must be 'true' or 'false', got {hq!r}")
-        raw_species = raw_species.strip()
-        if not raw_species:
-            raise ValueError(f"{atb_path}:{line_num}: empty atb_species")
-        atb_species = _normalized_species(raw_species)
+            raise ValueError(f"{location}: atb_hq must be 'true' or 'false', got {hq!r}")
+        atb_species = atb_species.strip()
+        if not atb_species:
+            raise ValueError(f"{location}: empty atb_species")
         taxon_key = taxon_key_of.get(atb_species)
         if taxon_key is None:
             taxon_key = atb_species_to_taxon_key(atb_species, genus_map, species_map)
@@ -213,7 +183,7 @@ def load_atb_index_data(
         is_registered = taxon_key != NA
         if is_registered:
             registered_accessions.add(accession)
-        if is_registered or accession in extra_set:
+        if is_registered or accession in extra_accessions:
             metadata_by_accession[accession] = AtbEntry(atb_species, hq)
 
     return registered_accessions, metadata_by_accession

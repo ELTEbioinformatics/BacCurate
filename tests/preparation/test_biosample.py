@@ -126,6 +126,23 @@ def test_build_writes_id_lists_summary_subset_and_manifests(
     )
 
 
+def test_build_writes_resolved_entities_to_the_subset(
+    tmp_path: Path, inputs: dict[str, Path]
+) -> None:
+    dump = gzip.decompress(inputs["dump_path"].read_bytes()).decode("utf-8")
+    body = dump[dump.index("<BioSampleSet") :].replace(
+        "</BioSample>", "<Title>&source;</Title></BioSample>"
+    )
+    inputs["dump_path"].write_bytes(
+        gzip.compress(f'<!DOCTYPE BioSampleSet [<!ENTITY source "soil">]>{body}'.encode())
+    )
+
+    _build(inputs, tmp_path / "out")
+
+    subset = etree.fromstring(gzip.decompress((tmp_path / "out/biosamples.xml.gz").read_bytes()))
+    assert {title.text for title in subset.iter("Title")} == {"soil"}
+
+
 def test_build_records_the_sha256_of_a_plain_xml_dump(
     tmp_path: Path,
     inputs: dict[str, Path],

@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import pandas as pd
 
+from baccurate.adapters.taxonomy_dump import read_merged_dmp, read_taxid_pairs
 from baccurate.paths import TAXA_YAML
 from baccurate.preparation.ani import AniSpecies, load_ani_species
 from baccurate.preparation.atb import AtbEntry, load_atb_index_data
@@ -84,35 +85,18 @@ def _hash_input(path: Path, log: logging.Logger) -> str:
     return digest
 
 
-def _read_dmp_pairs(path: Path) -> list[tuple[int, int]]:
-    pairs: list[tuple[int, int]] = []
-    with path.open("r", encoding="utf-8") as stream:
-        for line in stream:
-            parts = line.split("|", 2)
-            if len(parts) < 2:
-                continue
-            try:
-                pairs.append((int(parts[0]), int(parts[1])))
-            except ValueError:
-                continue
-    return pairs
-
-
 def build_closure(scope_inputs: ScopeInputs, log: logging.Logger) -> TaxonClosure:
     """Map each registered taxon's taxid subtrees and merged retired taxids to its taxon key."""
     nodes_dmp, merged_dmp = scope_inputs.nodes_dmp, scope_inputs.merged_dmp
     sha256_by_path = {nodes_dmp: _hash_input(nodes_dmp, log)}
     children: dict[int, list[int]] = defaultdict(list)
-    for taxid, parent in _read_dmp_pairs(nodes_dmp):
+    for taxid, parent in read_taxid_pairs(nodes_dmp):
         if taxid != parent:
             children[parent].append(taxid)
 
-    merged: dict[int, int] = {}
     if merged_dmp.exists():
         sha256_by_path[merged_dmp] = _hash_input(merged_dmp, log)
-        merged = dict(_read_dmp_pairs(merged_dmp))
-    else:
-        log.warning("merged.dmp not found at %s. Retired taxids won't resolve", merged_dmp)
+    merged = read_merged_dmp(merged_dmp, log)
 
     closure: dict[int, str] = {}
     for taxon_key, taxon in scope_inputs.taxon_registry.included_taxa.items():

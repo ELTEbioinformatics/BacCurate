@@ -67,7 +67,6 @@ def run_extraction(
     taxon_registry: TaxonRegistry | None = None,
     nodes_dmp: Path | None = None,
     names_dmp: Path | None = None,
-    merged_dmp: Path | None = None,
 ) -> ExtractionReport:
     snapshot_pair = validate_snapshot_pair(
         biosample_snapshot_path=paths.DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
@@ -83,7 +82,6 @@ def run_extraction(
     taxonomy = RegisteredTaxonomy.load(
         nodes_dmp=nodes_dmp or paths.DEFAULT_NODES_DMP,
         names_dmp=names_dmp or paths.DEFAULT_NAMES_DMP,
-        merged_dmp=merged_dmp,
         taxon_registry=registry,
     )
     taxon_assignment_by_accession, dropped_accessions = load_taxon_assignments(

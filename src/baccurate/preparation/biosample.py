@@ -15,8 +15,10 @@ from lxml import etree
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.script_logging import script_logging
+from baccurate.adapters.staging import staged_outputs
+from baccurate.adapters.xml_elements import iter_xml_elements
+from baccurate.preparation.inputs import require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, load_scope
-from baccurate.preparation.staging import require_files, staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 
@@ -68,9 +70,7 @@ def _stream(
             if dump_path.suffix == ".gz"
             else hashed_dump
         )
-        for _event, element in etree.iterparse(
-            dump, events=("end",), tag="BioSample", huge_tree=True
-        ):
+        for element in iter_xml_elements(dump, "BioSample", huge_tree=True):
             seen += 1
             accession = element.get("accession")
             if accession:
@@ -92,12 +92,6 @@ def _stream(
                     subset.write("\n")
                     subset_kept += 1
 
-            # Free parsed nodes to bound memory.
-            element.clear()
-            parent = element.getparent()
-            if parent is not None:
-                while element.getprevious() is not None:
-                    del parent[0]
             if seen % PROGRESS_EVERY == 0:
                 log.info(
                     "… %d records scanned, %d matched taxonomy, %d in subset",

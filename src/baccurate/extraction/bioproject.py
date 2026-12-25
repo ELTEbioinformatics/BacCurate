@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
-from lxml import etree
-
 from baccurate.adapters.compressed_io import open_binary
+from baccurate.adapters.xml_elements import iter_xml_elements
 from baccurate.bioproject_accession import well_formed_bioproject_accession
 
 
@@ -24,29 +23,14 @@ def resolve_bioproject_accessions(
 
     accession_by_id: dict[str, str] = {}
     with open_binary(input_file) as stream:
-        context = etree.iterparse(
-            stream,
-            tag="Package",
-            resolve_entities=False,
-            collect_ids=False,
-        )
-        for _event, bioproject_record in context:
-            try:
-                archive_id = bioproject_record.find(".//ArchiveID")
-                if archive_id is None:
-                    continue
-                if accession := well_formed_bioproject_accession(archive_id.get("accession")):
-                    absent.discard(accession)
-                    if (project_id := (archive_id.get("id") or "").strip()) in wanted:
-                        accession_by_id[project_id] = accession
-            finally:
-                _clear_bioproject_record(bioproject_record)
+        for bioproject_record in iter_xml_elements(
+            stream, "Package", resolve_entities=False, collect_ids=False
+        ):
+            archive_id = bioproject_record.find(".//ArchiveID")
+            if archive_id is None:
+                continue
+            if accession := well_formed_bioproject_accession(archive_id.get("accession")):
+                absent.discard(accession)
+                if (project_id := (archive_id.get("id") or "").strip()) in wanted:
+                    accession_by_id[project_id] = accession
     return accession_by_id, frozenset(absent)
-
-
-def _clear_bioproject_record(bioproject_record: etree._Element) -> None:
-    bioproject_record.clear()
-    parent = bioproject_record.getparent()
-    if parent is not None:
-        while bioproject_record.getprevious() is not None:
-            del parent[0]

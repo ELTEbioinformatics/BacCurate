@@ -1,16 +1,10 @@
-"""Check preparation inputs and replace outputs together."""
+"""Replace output files together using sibling temporary files."""
 
 import os
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-
-
-def require_files(*paths: Path) -> None:
-    missing = [str(path) for path in paths if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"missing prerequisites: {', '.join(missing)}")
 
 
 @contextmanager

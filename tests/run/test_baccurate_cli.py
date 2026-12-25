@@ -463,7 +463,6 @@ def test_pipeline_cli_forwards_taxonomy_dumps_to_extraction_and_compares_taxa(
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
     )
-    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", tmp_path / "missing_default_merged.dmp")
     monkeypatch.setattr(
         invocation_module, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path
     )

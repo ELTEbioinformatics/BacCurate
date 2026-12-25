@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 from tqdm import tqdm
 
+from baccurate.adapters.staging import staged_outputs
 from baccurate.paths import (
     DEFAULT_ANI_REPORT_PATH,
     DEFAULT_ANI_THRESHOLDS_PATH,
@@ -30,7 +31,6 @@ from baccurate.preparation import (
     taxonomy,
 )
 from baccurate.preparation.orchestrator import PreparationPaths
-from baccurate.preparation.staging import staged_outputs
 
 CHUNK_SIZE = 256 * 1024
 DEFAULT_TIMEOUT = httpx.Timeout(connect=30.0, read=60.0, write=30.0, pool=30.0)
