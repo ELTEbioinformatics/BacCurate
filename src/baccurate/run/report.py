@@ -200,7 +200,7 @@ class RunReport:
         )
         self._document["extraction"] = _extraction_document(
             mode="performed",
-            prepared_input_paths=report.prepared_input_paths,
+            snapshot_paths=report.snapshot_paths,
             extracted_metadata_path=report.extracted_metadata_path,
             elapsed_seconds=elapsed_seconds,
             extracted_record_count=report.extracted_record_count,
@@ -240,7 +240,7 @@ class RunReport:
         self._record_provenance(biosample_manifest, bioproject_manifest)
         self._document["extraction"] = _extraction_document(
             mode="performed",
-            prepared_input_paths=(biosample_input_path, bioproject_input_path),
+            snapshot_paths=(biosample_input_path, bioproject_input_path),
             extracted_metadata_path=extracted_metadata_path,
             extracted_metadata_provenance_path=provenance_path_for(extracted_metadata_path),
         )
@@ -442,7 +442,7 @@ def _extraction_document(
     mode: Literal["performed", "reused"],
     extracted_metadata_path: Path,
     extracted_metadata_provenance_path: Path,
-    prepared_input_paths: tuple[Path, ...] | None = None,
+    snapshot_paths: tuple[Path, ...] | None = None,
     acquired_snapshot_files: tuple[str, ...] | None = None,
     elapsed_seconds: float = 0.0,
     extracted_record_count: int | None = None,
@@ -456,15 +456,13 @@ def _extraction_document(
 ) -> dict[str, object]:
     if mode not in ("performed", "reused"):
         raise ValueError(f"Unsupported extraction mode: {mode}")
-    if (prepared_input_paths is None) == (acquired_snapshot_files is None):
-        raise ValueError(
-            "Exactly one of prepared_input_paths or acquired_snapshot_files is required"
-        )
-    if (mode == "performed") != (prepared_input_paths is not None):
+    if (snapshot_paths is None) == (acquired_snapshot_files is None):
+        raise ValueError("Exactly one of snapshot_paths or acquired_snapshot_files is required")
+    if (mode == "performed") != (snapshot_paths is not None):
         raise ValueError(f"Extraction mode {mode} does not match its provenance input")
     document: dict[str, object] = {"mode": mode}
-    if prepared_input_paths is not None:
-        document["prepared_input_paths"] = [str(path) for path in prepared_input_paths]
+    if snapshot_paths is not None:
+        document["snapshot_paths"] = [str(path) for path in snapshot_paths]
     else:
         document["acquired_snapshot_files"] = list(acquired_snapshot_files or ())
     document.update(

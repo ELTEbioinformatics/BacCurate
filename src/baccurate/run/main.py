@@ -82,7 +82,7 @@ def main(
                     output_path=invocation.extracted_metadata_path,
                     selection_config=invocation.config.selection_config,
                     index_path=paths.DEFAULT_INDEX_TSV,
-                    names=invocation.extraction_taxon_keys,
+                    taxon_keys=invocation.extraction_taxon_keys,
                     taxon_registry=invocation.registry,
                     nodes_dmp=invocation.nodes_dmp,
                     names_dmp=invocation.names_dmp,
