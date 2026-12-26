@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from baccurate.provenance.snapshot_manifest import (
     SnapshotFile,
     SnapshotManifest,
 )
-from baccurate.snapshots import SNAPSHOTS
+from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 
 _BIOPROJECT_URL = SNAPSHOTS["bioproject"].url
 _TAXONOMY_URL = SNAPSHOTS["taxonomy"].url
@@ -145,53 +146,38 @@ def test_record_snapshot_leaves_no_manifest_or_temp_file_when_writing_fails(
     assert [path.name for path in tmp_path.iterdir()] == ["raw"]
 
 
-def test_cli_bioproject_logs_beside_input_when_log_dir_is_omitted(tmp_path: Path) -> None:
-    snapshot_path = tmp_path / "raw" / "bioproject.xml.gz"
-    snapshot_path.parent.mkdir()
+def test_cli_bioproject_logs_under_raw_dir(
+    tmp_path: Path, root_args: Callable[[PreparationPaths], list[str]]
+) -> None:
+    paths = PreparationPaths(raw_dir=tmp_path / "raw", manifests_dir=tmp_path / "manifests")
+    snapshot_path = paths.snapshot_path("bioproject")
+    paths.raw_dir.mkdir()
     snapshot_path.write_bytes(_BIOPROJECT_BYTES)
-    manifest_path = tmp_path / "bioproject.yaml"
 
-    exit_code = main(
-        [
-            "bioproject",
-            "--input",
-            str(snapshot_path),
-            "--manifest-path",
-            str(manifest_path),
-            "--retrieved-on",
-            "2026-07-19",
-        ]
-    )
+    exit_code = main(["bioproject", *root_args(paths), "--retrieved-on", "2026-07-19"])
 
     assert exit_code == 0
-    assert SnapshotManifest.load(manifest_path).retrieved_on == date(2026, 7, 19)
-    log_text = (tmp_path / "raw" / "prepare_bioproject.log").read_text(encoding="utf-8")
+    assert SnapshotManifest.load(paths.manifest_path("bioproject")).retrieved_on == date(
+        2026, 7, 19
+    )
+    log_text = (paths.raw_dir / "prepare_bioproject.log").read_text(encoding="utf-8")
     for logged in (str(snapshot_path), hashlib.sha256(_BIOPROJECT_BYTES).hexdigest(), "2026-07-19"):
         assert logged in log_text
 
 
-def test_cli_taxonomy_fails_without_writing_when_dmp_is_missing(tmp_path: Path) -> None:
-    dmp_paths = _write_dmps(tmp_path / "taxonomy")
-    dmp_paths[0].unlink()
-    manifest_path = tmp_path / "taxonomy.yaml"
-    log_dir = tmp_path / "logs"
-
-    exit_code = main(
-        [
-            "taxonomy",
-            "--nodes-dmp",
-            str(dmp_paths[0]),
-            "--names-dmp",
-            str(dmp_paths[1]),
-            "--merged-dmp",
-            str(dmp_paths[2]),
-            "--manifest-path",
-            str(manifest_path),
-            "--log-dir",
-            str(log_dir),
-        ]
+def test_cli_taxonomy_fails_without_writing_when_dmp_is_missing(
+    tmp_path: Path, root_args: Callable[[PreparationPaths], list[str]]
+) -> None:
+    paths = PreparationPaths(
+        raw_dir=tmp_path / "raw",
+        manifests_dir=tmp_path / "manifests",
+        taxonomy_dir=tmp_path / "taxonomy",
     )
+    dmp_paths = _write_dmps(paths.taxonomy_dir)
+    dmp_paths[0].unlink()
+
+    exit_code = main(["taxonomy", *root_args(paths)])
 
     assert exit_code == 1
-    assert not manifest_path.exists()
-    assert str(dmp_paths[0]) in (log_dir / "prepare_taxonomy.log").read_text(encoding="utf-8")
+    assert not paths.manifest_path("taxonomy").exists()
+    assert str(dmp_paths[0]) in (paths.raw_dir / "prepare_taxonomy.log").read_text(encoding="utf-8")

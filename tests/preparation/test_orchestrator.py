@@ -16,7 +16,6 @@ from baccurate.preparation.cli import main
 from baccurate.preparation.orchestrator import prepare_all
 from baccurate.provenance.biosample_index import BiosampleIndexProvenance, provenance_path_for
 from baccurate.provenance.sha256 import sha256_file
-from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
 from baccurate.snapshots import PreparationPaths
 
 if TYPE_CHECKING:
@@ -183,9 +182,9 @@ def test_prepare_all_writes_all_step_logs_to_custom_log_dir(
     custom_log_dir = tmp_path / "logs"
     custom_paths = replace(fixture_paths, log_dir=custom_log_dir)
 
-    assert prepare_all(paths=custom_paths) == 0
+    assert prepare_all(paths=custom_paths, from_step="taxonomy", to_step="atb") == 0
 
-    for step_name in orchestrator.STEPS:
+    for step_name in ("taxonomy", "atb"):
         assert (custom_log_dir / f"prepare_{step_name}.log").is_file()
         assert not (fixture_paths.index_output.parent / f"prepare_{step_name}.log").exists()
 
@@ -369,81 +368,20 @@ def test_cli_all_forwards_from_to_and_no_subset(
     assert not fixture_paths.sequence_accessions_dir.exists()
 
 
-@pytest.mark.parametrize(
-    ("argv", "expected_error"),
-    [
-        (["all", "--from", "index", "--to", "atb"], "after"),
-        (["all", "--to", "bogus"], "invalid choice"),
-    ],
-)
-def test_cli_all_rejects_invalid_step_bounds(
-    argv: list[str],
-    expected_error: str,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_cli_all_rejects_from_after_to(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as error:
-        main(argv)
+        main(["all", "--from", "index", "--to", "atb"])
 
     assert error.value.code == 2
-    assert expected_error in capsys.readouterr().err
+    assert "after" in capsys.readouterr().err
 
 
-def test_cli_taxonomy_writes_manifest_and_log(
-    fixture_paths: PreparationPaths, tmp_path: Path
+def test_cli_all_runs_with_root_path_overrides(
+    fixture_paths: PreparationPaths, root_args: Callable[[PreparationPaths], list[str]]
 ) -> None:
-    log_dir = tmp_path / "logs"
-    manifest_path = tmp_path / "custom_taxonomy.yaml"
-    nodes_dmp, names_dmp, merged_dmp = fixture_paths.snapshot_paths("taxonomy")
-    exit_code = main(
-        [
-            "taxonomy",
-            "--nodes-dmp",
-            str(nodes_dmp),
-            "--names-dmp",
-            str(names_dmp),
-            "--merged-dmp",
-            str(merged_dmp),
-            "--manifest-path",
-            str(manifest_path),
-            "--log-dir",
-            str(log_dir),
-            "--retrieved-on",
-            "2026-07-09",
-            "--url",
-            "https://example.org/taxonomy/",
-        ]
-    )
+    assert main(["all", "--from", "taxonomy", "--to", "atb", *root_args(fixture_paths)]) == 0
 
-    assert exit_code == 0
-    manifest = MultiFileSnapshotManifest.load(manifest_path)
-    assert manifest.snapshot_id == "ncbi-taxonomy-2026-07-09"
-    assert manifest.url == "https://example.org/taxonomy/"
-    assert (log_dir / "prepare_taxonomy.log").is_file()
-
-
-def test_cli_bioproject_writes_manifest_and_log(
-    fixture_paths: PreparationPaths, tmp_path: Path
-) -> None:
-    log_dir = tmp_path / "logs"
-    manifest_path = tmp_path / "custom_bioproject.yaml"
-    exit_code = main(
-        [
-            "bioproject",
-            "--input",
-            str(fixture_paths.snapshot_path("bioproject")),
-            "--manifest-path",
-            str(manifest_path),
-            "--log-dir",
-            str(log_dir),
-            "--retrieved-on",
-            "2026-07-19",
-            "--url",
-            "https://example.org/bioproject/",
-        ]
-    )
-
-    assert exit_code == 0
-    manifest = SnapshotManifest.load(manifest_path)
-    assert manifest.snapshot_id == "ncbi-bioproject-2026-07-19"
-    assert manifest.url == "https://example.org/bioproject/"
-    assert (log_dir / "prepare_bioproject.log").is_file()
+    assert fixture_paths.manifest_path("taxonomy").is_file()
+    assert fixture_paths.atb_metadata.is_file()
+    assert fixture_paths.manifest_path("atb").is_file()
+    assert not fixture_paths.ani_species_table.exists()

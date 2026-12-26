@@ -12,7 +12,7 @@ from baccurate.preparation import atb
 from baccurate.preparation.cli import main
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.snapshots import SNAPSHOTS
+from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import NA
 
@@ -34,20 +34,6 @@ def _build(input_path: Path, output_path: Path, manifest_path: Path) -> None:
         output_path=output_path,
         manifest_path=manifest_path,
         retrieved_on=date(2026, 1, 2),
-    )
-
-
-def _prepare_atb(input_path: Path, output_path: Path, manifest_path: Path) -> int:
-    return main(
-        [
-            "atb",
-            "--input",
-            str(input_path),
-            "--output",
-            str(output_path),
-            "--manifest-path",
-            str(manifest_path),
-        ]
     )
 
 
@@ -209,32 +195,36 @@ def test_build_keeps_existing_outputs_and_cleans_up_temp_files_on_manifest_error
 
 
 def test_prepare_atb_dates_the_snapshot_by_the_input_modification_time(
-    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+    tmp_path: Path,
+    write_species_calls: Callable[[Path, list[list[str]]], Path],
+    root_args: Callable[[PreparationPaths], list[str]],
 ) -> None:
-    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+    paths = PreparationPaths(raw_dir=tmp_path / "raw", manifests_dir=tmp_path / "manifests")
+    input_path = write_species_calls(paths.snapshot_path("atb"), [_SPECIES_CALL])
     modified = datetime(2025, 5, 31, 23, 30, tzinfo=UTC).timestamp()
     os.utime(input_path, (modified, modified))
 
-    exit_code = _prepare_atb(input_path, tmp_path / "out" / "atb.tsv.gz", tmp_path / "atb.yaml")
+    exit_code = main(["atb", *root_args(paths)])
 
     assert exit_code == 0
-    assert SnapshotManifest.load(tmp_path / "atb.yaml").retrieved_on == date(2025, 5, 31)
+    assert SnapshotManifest.load(paths.manifest_path("atb")).retrieved_on == date(2025, 5, 31)
 
 
 def test_prepare_atb_logs_and_returns_nonzero_on_truncated_gzip(
-    tmp_path: Path, write_species_calls: Callable[[Path, list[list[str]]], Path]
+    tmp_path: Path,
+    write_species_calls: Callable[[Path, list[list[str]]], Path],
+    root_args: Callable[[PreparationPaths], list[str]],
 ) -> None:
-    input_path = write_species_calls(tmp_path / "species_calls.tsv.gz", [_SPECIES_CALL])
+    paths = PreparationPaths(raw_dir=tmp_path / "raw", manifests_dir=tmp_path / "manifests")
+    input_path = write_species_calls(paths.snapshot_path("atb"), [_SPECIES_CALL])
     input_path.write_bytes(input_path.read_bytes()[:-10])
-    output_path = tmp_path / "out" / "atb.tsv.gz"
-    manifest_path = tmp_path / "atb.yaml"
 
-    exit_code = _prepare_atb(input_path, output_path, manifest_path)
+    exit_code = main(["atb", *root_args(paths)])
 
     assert exit_code == 1
-    assert not output_path.exists()
-    assert not manifest_path.exists()
-    log_text = (output_path.parent / "prepare_atb.log").read_text(encoding="utf-8")
+    assert not paths.atb_metadata.exists()
+    assert not paths.manifest_path("atb").exists()
+    log_text = (paths.raw_dir / "prepare_atb.log").read_text(encoding="utf-8")
     assert "Compressed file ended" in log_text
 
 

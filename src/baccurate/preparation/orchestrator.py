@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from baccurate import snapshots
@@ -21,15 +22,90 @@ from baccurate.preparation.step import run_step
 from baccurate.provenance.biosample_index import provenance_path_for
 from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 
-STEPS: tuple[str, ...] = (
-    "taxonomy",
-    "atb",
-    "ani",
-    "biosample",
-    "bioproject",
-    "accessions",
-    "index",
+
+@dataclass(frozen=True, slots=True)
+class StepSpec:
+    """CLI metadata and behavioral flags for one preparation step."""
+
+    name: str
+    help: str
+    description: str
+    retrieved_on_help: str | None = None
+    accepts_no_subset: bool = False
+    accepts_reports: bool = False
+
+
+STEP_SPECS: tuple[StepSpec, ...] = (
+    StepSpec(
+        name="taxonomy",
+        help="record the NCBI Taxonomy dump files in a snapshot manifest",
+        description=(
+            "Hash nodes.dmp, names.dmp, and merged.dmp from the NCBI Taxonomy dump and write "
+            "their multi-file snapshot manifest."
+        ),
+        retrieved_on_help=(
+            "YYYY-MM-DD; defaults to the latest UTC modification date across the .dmp files"
+        ),
+    ),
+    StepSpec(
+        name="atb",
+        help="build the ATB metadata table and its snapshot manifest",
+        description=(
+            "Normalize the AllTheBacteria species calls into the ATB metadata table and write "
+            "its snapshot manifest."
+        ),
+        retrieved_on_help="YYYY-MM-DD; defaults to the snapshot's UTC modification date",
+    ),
+    StepSpec(
+        name="ani",
+        help="build the ANI species table and its snapshot manifest",
+        description=(
+            "Build the accepted ANI species table from NCBI's ANI report and GenBank assembly "
+            "summary, and write the ANI snapshot manifest."
+        ),
+        retrieved_on_help=(
+            "YYYY-MM-DD; defaults to the latest UTC modification date across the ANI files"
+        ),
+    ),
+    StepSpec(
+        name="biosample",
+        help="split the BioSample dump into ID lists and a filtered subset",
+        description=(
+            "Write per-taxon-key ID lists and a filtered subset XML from the BioSample dump, and "
+            "write snapshot manifests for the dump and subset. The subset keeps records with a "
+            "BioSample taxon, a registered ANI species, or a registered AllTheBacteria species "
+            "call."
+        ),
+        retrieved_on_help="YYYY-MM-DD; defaults to the dump's UTC modification date",
+        accepts_no_subset=True,
+    ),
+    StepSpec(
+        name="bioproject",
+        help="record the NCBI BioProject XML snapshot in a snapshot manifest",
+        description="Hash the NCBI BioProject XML snapshot and write its snapshot manifest.",
+        retrieved_on_help="YYYY-MM-DD; defaults to the snapshot's UTC modification date",
+    ),
+    StepSpec(
+        name="accessions",
+        help="filter the SRA, GenBank, and RefSeq bulk reports to in-scope BioSamples",
+        description=(
+            "Write sequence-accession and BioProject intermediates and a snapshot manifest for "
+            "each selected bulk report, keeping BioSamples in an ID list or with a registered ANI "
+            "species or AllTheBacteria species call."
+        ),
+        accepts_reports=True,
+    ),
+    StepSpec(
+        name="index",
+        help="assemble the BioSample index",
+        description=(
+            "Join ID lists, ANI species, AllTheBacteria species calls, and sequence-accession "
+            "intermediates into one row per BioSample."
+        ),
+    ),
 )
+
+STEPS: tuple[str, ...] = tuple(spec.name for spec in STEP_SPECS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +115,13 @@ class _Step:
     run: Callable[[], None]
 
 
-def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step]:
+def _build_steps(
+    paths: PreparationPaths,
+    *,
+    no_subset: bool = False,
+    retrieved_on: date | None = None,
+    reports: Sequence[str] | None = None,
+) -> dict[str, _Step]:
     nodes_dmp, names_dmp, merged_dmp = paths.snapshot_paths("taxonomy")
     ani_report, ani_thresholds = paths.snapshot_paths("ani")
     atb_snapshot = paths.snapshot_path("atb")
@@ -64,8 +146,11 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
     )
     index_provenance = paths.index_provenance or provenance_path_for(paths.index_output)
     id_lists_summary = paths.id_lists_dir / "summary.tsv"
-    bulk_snapshots = paths.bulk_report_snapshots()
-    bulk_manifests = paths.bulk_report_manifests()
+    all_bulk_snapshots = paths.bulk_report_snapshots()
+    all_bulk_manifests = paths.bulk_report_manifests()
+    selected_reports = tuple(all_bulk_snapshots) if reports is None else tuple(reports)
+    bulk_snapshots = {key: all_bulk_snapshots[key] for key in selected_reports}
+    bulk_manifests = {key: all_bulk_manifests[key] for key in selected_reports}
     index_manifests = paths.index_manifests()
     sequence_accession_intermediates = tuple(
         paths.sequence_accessions_dir / filename
@@ -85,6 +170,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 paths=(nodes_dmp, names_dmp, merged_dmp),
                 manifest_path=taxonomy_manifest,
                 spec=SNAPSHOTS["taxonomy"],
+                retrieved_on=retrieved_on,
             ),
         ),
         "atb": _Step(
@@ -94,6 +180,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 input_path=atb_snapshot,
                 output_path=paths.atb_metadata,
                 manifest_path=atb_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "ani": _Step(
@@ -105,6 +192,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 assembly_summary_path=genbank_snapshot,
                 output_path=paths.ani_species_table,
                 manifest_path=ani_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "biosample": _Step(
@@ -117,6 +205,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 subset_path=None if no_subset else biosample_subset,
                 manifest_path=biosample_manifest,
                 dump_manifest_path=biosample_dump_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "bioproject": _Step(
@@ -126,6 +215,7 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 paths=(bioproject_snapshot,),
                 manifest_path=bioproject_manifest,
                 spec=SNAPSHOTS["bioproject"],
+                retrieved_on=retrieved_on,
             ),
         ),
         "accessions": _Step(
@@ -199,6 +289,27 @@ def _missing_prerequisites(
                 reported.add(path)
         produced.update(step.produced_paths)
     return missing
+
+
+def prepare_step(
+    step_name: str,
+    *,
+    paths: PreparationPaths | None = None,
+    no_subset: bool = False,
+    retrieved_on: date | None = None,
+    reports: Sequence[str] | None = None,
+) -> int:
+    if step_name not in STEPS:
+        raise ValueError(f"unknown step {step_name!r}; expected one of {', '.join(STEPS)}")
+    active_paths = snapshots.DEFAULT_PREPARATION_PATHS if paths is None else paths
+    steps = _build_steps(
+        active_paths,
+        no_subset=no_subset,
+        retrieved_on=retrieved_on,
+        reports=reports,
+    )
+    log_dir = active_paths.log_dir or active_paths.index_output.parent
+    return run_step(log_dir / f"prepare_{step_name}.log", steps[step_name].run)
 
 
 def prepare_all(

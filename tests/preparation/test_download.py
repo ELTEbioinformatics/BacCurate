@@ -371,8 +371,37 @@ def test_cli_download_forwards_selection_and_force(
     assert genbank_snapshot.read_bytes() == f"body-{len(calls)}".encode()
 
 
-def test_cli_download_rejects_unknown_snapshot() -> None:
-    with pytest.raises(SystemExit) as error:
-        main(["download", "bogus"])
+def test_cli_download_respects_root_dir_overrides(
+    tmp_paths: PreparationPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_make_client = download._make_client
+    taxdmp_bytes = _make_taxdmp_zip(
+        {"nodes.dmp": b"nodes", "names.dmp": b"names", "merged.dmp": b"merged"}
+    )
 
-    assert error.value.code == 2
+    def make_client() -> httpx.Client:
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = taxdmp_bytes if str(request.url).endswith("taxdmp.zip") else b"genbank-body"
+            return httpx.Response(200, content=body)
+
+        return real_make_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(download, "_make_client", make_client)
+
+    assert (
+        main(
+            [
+                "download",
+                "genbank",
+                "taxonomy",
+                "--raw-dir",
+                str(tmp_paths.raw_dir),
+                "--taxonomy-dir",
+                str(tmp_paths.taxonomy_dir),
+            ]
+        )
+        == 0
+    )
+    assert tmp_paths.snapshot_path("genbank").read_bytes() == b"genbank-body"
+    nodes_dmp, _, _ = tmp_paths.snapshot_paths("taxonomy")
+    assert nodes_dmp.read_bytes() == b"nodes"

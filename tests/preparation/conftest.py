@@ -6,6 +6,25 @@ from pathlib import Path
 
 import pytest
 
+from baccurate.snapshots import PreparationPaths
+
+
+@pytest.fixture
+def root_args() -> Callable[[PreparationPaths], list[str]]:
+    def build(paths: PreparationPaths) -> list[str]:
+        return [
+            "--raw-dir",
+            str(paths.raw_dir),
+            "--manifests-dir",
+            str(paths.manifests_dir),
+            "--taxonomy-dir",
+            str(paths.taxonomy_dir),
+            "--taxa-yaml",
+            str(paths.taxa_yaml),
+        ]
+
+    return build
+
 
 @pytest.fixture
 def write_tsv() -> Callable[[Path, list[list[str]]], Path]:
