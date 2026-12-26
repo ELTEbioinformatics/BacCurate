@@ -40,7 +40,6 @@ def _guard_run_resources(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _example_registry() -> TaxonRegistry:
     return TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "zeta": Taxon("zeta", "Zeta example", 30, "species"),
             "alpha": Taxon("alpha", "Alpha", 10, "genus"),

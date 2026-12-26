@@ -1,26 +1,35 @@
-"""Versioned target-taxon registry config."""
+"""Versioned taxon registry config."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
-from typing import Literal, cast
+from typing import Annotated, Literal
 
-from baccurate.adapters.config_yaml import ConfigError, load_config_mapping
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+
+from baccurate.adapters.config_yaml import ConfigError, load_config_model
 from baccurate.paths import TAXA_YAML
 
-TaxonRegistryError = ConfigError
-
-_SUPPORTED_SCHEMA_VERSION = 1
 type TaxonRank = Literal["genus", "species"]
 
-_SUPPORTED_RANKS: frozenset[TaxonRank] = frozenset({"genus", "species"})
-_TAXON_CONFIG_KEYS = frozenset({"scientific_name", "ncbi_taxid", "rank", "also_taxids"})
+
+def _require_nonblank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+def _is_nonblank_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_container_mapping(entry: Mapping[object, object]) -> bool:
+    return all(isinstance(child, Mapping) for child in entry.values())
 
 
 @dataclass(frozen=True)
 class Taxon:
-    """One taxon (a leaf entry in the registry)."""
+    """One registered taxon (a leaf entry in the registry)."""
 
     key: str
     scientific_name: str
@@ -37,29 +46,10 @@ class Taxon:
 
 @dataclass(frozen=True, slots=True)
 class TaxonRegistry:
-    """Immutable, ordered config defining the taxa that BacCurate includes."""
+    """Ordered config defining the registered taxa that BacCurate includes."""
 
-    schema_version: int
     included_taxa: Mapping[str, Taxon]
     containers: Mapping[str, tuple[str, ...]]
-
-    def __post_init__(self) -> None:
-        """Detach registry collections from caller-owned mutable mappings."""
-        object.__setattr__(
-            self,
-            "included_taxa",
-            MappingProxyType(dict(self.included_taxa)),
-        )
-        object.__setattr__(
-            self,
-            "containers",
-            MappingProxyType(
-                {
-                    container_key: tuple(taxon_keys)
-                    for container_key, taxon_keys in self.containers.items()
-                }
-            ),
-        )
 
     @property
     def taxon_keys(self) -> tuple[str, ...]:
@@ -94,103 +84,78 @@ class TaxonRegistry:
         return taxon.scientific_name if taxon else ""
 
 
-def _error(path: Path, config_key: str, message: str) -> TaxonRegistryError:
-    return TaxonRegistryError(f"{path}: {config_key}: {message}")
+class _TaxonSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    scientific_name: Annotated[str, AfterValidator(_require_nonblank)]
+    ncbi_taxid: int = Field(gt=0)
+    rank: TaxonRank
+    also_taxids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list)
+
+    def compile(
+        self,
+        key: str,
+        container: str | None,
+        config_path: Path,
+        config_key: str,
+    ) -> Taxon:
+        seen_taxids = {self.ncbi_taxid}
+        for index, taxid in enumerate(self.also_taxids):
+            if taxid in seen_taxids:
+                raise _error(
+                    config_path,
+                    f"{config_key}.also_taxids.{index}",
+                    f"duplicates NCBI Taxonomy ID {taxid}",
+                )
+            seen_taxids.add(taxid)
+        return Taxon(
+            key=key,
+            scientific_name=self.scientific_name,
+            ncbi_taxid=self.ncbi_taxid,
+            rank=self.rank,
+            container=container,
+            also_taxids=tuple(self.also_taxids),
+        )
 
 
-def _validate_identifier(path: Path, registry_identifier: object, config_key: str) -> str:
-    if not isinstance(registry_identifier, str) or not registry_identifier.strip():
-        raise _error(path, config_key, "must be a non-empty string")
-    return registry_identifier
+class _RegistrySchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    schema_version: Literal[1]
 
 
-def _is_taxon(registry_entry_config: Mapping[object, object]) -> bool:
-    return not all(
-        isinstance(nested_config, Mapping) for nested_config in registry_entry_config.values()
-    )
+def _error(config_path: Path, config_key: str, message: str) -> ConfigError:
+    return ConfigError(f"{config_path}: {config_key}: {message}")
 
 
 def _parse_taxon(
-    path: Path,
+    config_path: Path,
     taxon_key: str,
-    taxon_config: Mapping[object, object],
+    taxon_config: object,
     container_key: str | None,
     config_key: str,
 ) -> Taxon:
-    unknown_keys = [
-        config_key for config_key in taxon_config if config_key not in _TAXON_CONFIG_KEYS
-    ]
-    if unknown_keys:
-        raise _error(path, f"{config_key}.{unknown_keys[0]}", "unknown config key")
-
-    scientific_name = taxon_config.get("scientific_name")
-    if not isinstance(scientific_name, str) or not scientific_name.strip():
-        raise _error(
-            path,
-            f"{config_key}.scientific_name",
-            "must be a non-empty string",
-        )
-
-    ncbi_taxid = taxon_config.get("ncbi_taxid")
-    if type(ncbi_taxid) is not int or ncbi_taxid <= 0:
-        raise _error(path, f"{config_key}.ncbi_taxid", "must be a positive integer")
-
-    rank = taxon_config.get("rank")
-    if not isinstance(rank, str) or rank not in _SUPPORTED_RANKS:
-        raise _error(
-            path,
-            f"{config_key}.rank",
-            f"must be one of {sorted(_SUPPORTED_RANKS)}",
-        )
-
-    raw_also_taxids = taxon_config.get("also_taxids", [])
-    if not isinstance(raw_also_taxids, list):
-        raise _error(path, f"{config_key}.also_taxids", "must be a list")
-    also_taxids: list[int] = []
-    seen_taxids = {ncbi_taxid}
-    for index, taxid in enumerate(raw_also_taxids):
-        also_taxid_config_key = f"{config_key}.also_taxids.{index}"
-        if type(taxid) is not int or taxid <= 0:
-            raise _error(path, also_taxid_config_key, "must be a positive integer")
-        if taxid in seen_taxids:
-            raise _error(
-                path,
-                also_taxid_config_key,
-                f"duplicates NCBI Taxonomy ID {taxid}",
-            )
-        seen_taxids.add(taxid)
-        also_taxids.append(taxid)
-
-    return Taxon(
-        key=taxon_key,
-        scientific_name=scientific_name,
-        ncbi_taxid=ncbi_taxid,
-        rank=cast(TaxonRank, rank),
-        container=container_key,
-        also_taxids=tuple(also_taxids),
-    )
+    try:
+        taxon_schema = _TaxonSchema.model_validate(taxon_config)
+    except ValidationError as error:
+        first = error.errors()[0]
+        field_key = ".".join(str(part) for part in first["loc"])
+        full_key = f"{config_key}.{field_key}" if field_key else config_key
+        raise _error(config_path, full_key, first["msg"]) from error
+    return taxon_schema.compile(taxon_key, container_key, config_path, config_key)
 
 
 def load_taxon_registry(path: Path = TAXA_YAML) -> TaxonRegistry:
-    """Load the versioned target-taxon registry from ``path``."""
-    source = Path(path)
-    registry_config = load_config_mapping(source)
-    schema_version = registry_config.get("schema_version")
-    if type(schema_version) is not int or schema_version != _SUPPORTED_SCHEMA_VERSION:
-        detail = (
-            f"is required and must be {_SUPPORTED_SCHEMA_VERSION}"
-            if schema_version is None
-            else f"must be {_SUPPORTED_SCHEMA_VERSION}"
-        )
-        raise _error(source, "schema_version", detail)
-
+    """Load the taxon registry from ``path``."""
+    config_path = Path(path)
+    registry_schema = load_config_model(config_path, _RegistrySchema)
     included_taxa: dict[str, Taxon] = {}
     containers: dict[str, tuple[str, ...]] = {}
     taxid_owners: dict[int, str] = {}
 
     def register(taxon: Taxon, config_key: str) -> None:
         if taxon.key in included_taxa or taxon.key in containers:
-            raise _error(source, config_key, f"taxon key {taxon.key!r} collides")
+            raise _error(config_path, config_key, f"taxon key {taxon.key!r} collides")
         for taxid in taxon.taxids:
             owner = taxid_owners.get(taxid)
             if owner is not None:
@@ -200,75 +165,39 @@ def load_taxon_registry(path: Path = TAXA_YAML) -> TaxonRegistry:
                     else f"{config_key}.also_taxids"
                 )
                 raise _error(
-                    source,
+                    config_path,
                     taxid_key,
                     f"NCBI Taxonomy ID {taxid} is already assigned to {owner!r}",
                 )
             taxid_owners[taxid] = taxon.key
         included_taxa[taxon.key] = taxon
 
-    for registry_entry_key, registry_entry_config in registry_config.items():
-        if registry_entry_key == "schema_version":
+    for entry_key, entry_value in (registry_schema.model_extra or {}).items():
+        if not _is_nonblank_str(entry_key):
+            raise _error(config_path, "<key>", "must not be blank")
+        if not isinstance(entry_value, Mapping):
+            raise _error(config_path, entry_key, "must be a mapping")
+        if not entry_value:
+            raise _error(config_path, entry_key, "must not be empty")
+        if not _is_container_mapping(entry_value):
+            register(_parse_taxon(config_path, entry_key, entry_value, None, entry_key), entry_key)
             continue
-        registry_identifier = _validate_identifier(source, registry_entry_key, "<key>")
-        if not isinstance(registry_entry_config, Mapping):
-            raise _error(source, registry_identifier, "must be a mapping")
-        if registry_entry_config and _is_taxon(registry_entry_config):
-            register(
-                _parse_taxon(
-                    source,
-                    registry_identifier,
-                    registry_entry_config,
-                    container_key=None,
-                    config_key=registry_identifier,
-                ),
-                registry_identifier,
-            )
-            continue
-
-        if not registry_entry_config:
-            raise _error(
-                source,
-                registry_identifier,
-                "container must not be empty",
-            )
-        if registry_identifier in included_taxa:
-            raise _error(
-                source,
-                registry_identifier,
-                f"container key {registry_identifier!r} collides",
-            )
         container_taxon_keys: list[str] = []
-        for taxon_key, taxon_config in registry_entry_config.items():
-            child_key = _validate_identifier(
-                source,
-                taxon_key,
-                f"{registry_identifier}.<key>",
-            )
-            child_config_key = f"{registry_identifier}.{child_key}"
-            if not isinstance(taxon_config, Mapping):
-                raise _error(source, child_config_key, "must be a mapping")
+        for child_key, child_value in entry_value.items():
+            if not _is_nonblank_str(child_key):
+                raise _error(config_path, f"{entry_key}.<key>", "must not be blank")
+            child_config_key = f"{entry_key}.{child_key}"
             register(
-                _parse_taxon(
-                    source,
-                    child_key,
-                    taxon_config,
-                    container_key=registry_identifier,
-                    config_key=child_config_key,
-                ),
+                _parse_taxon(config_path, child_key, child_value, entry_key, child_config_key),
                 child_config_key,
             )
             container_taxon_keys.append(child_key)
-        if registry_identifier in included_taxa:
+        if entry_key in included_taxa:
             raise _error(
-                source,
-                registry_identifier,
-                f"container key {registry_identifier!r} collides with a taxon key",
+                config_path,
+                entry_key,
+                f"container key {entry_key!r} collides with a taxon key",
             )
-        containers[registry_identifier] = tuple(container_taxon_keys)
+        containers[entry_key] = tuple(container_taxon_keys)
 
-    return TaxonRegistry(
-        schema_version=_SUPPORTED_SCHEMA_VERSION,
-        included_taxa=included_taxa,
-        containers=containers,
-    )
+    return TaxonRegistry(included_taxa=included_taxa, containers=containers)

@@ -38,7 +38,6 @@ def _load(
     index.write_text("".join("\t".join(line) + "\n" for line in lines), encoding="utf-8")
     dumps = create_taxonomy_dumps(tmp_path / "taxonomy")
     registry = TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "ecoli": Taxon("ecoli", "Escherichia coli", 562, "species"),
             "efaecium": Taxon("efaecium", "Enterococcus faecium", 1352, "species"),

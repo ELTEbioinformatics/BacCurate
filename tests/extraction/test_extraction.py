@@ -181,7 +181,6 @@ def test_extraction_assigns_the_taxon_of_the_first_available_source(
     paired_snapshots,
 ) -> None:
     registry = TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "ecoli": Taxon("ecoli", "Escherichia coli", 562, "species", also_taxids=(623,)),
             "klebsiella": Taxon("klebsiella", "Klebsiella", 570, "genus"),
@@ -978,7 +977,6 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
     write_taxonomy_dumps,
 ) -> None:
     registry = TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "alpha": Taxon("alpha", "Alpha one", 101, "species", also_taxids=(202,)),
             "beta": Taxon("beta", "Beta two", 201, "species"),
