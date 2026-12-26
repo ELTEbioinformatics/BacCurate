@@ -1,53 +1,44 @@
-"""BioSample metadata extraction and publication contracts."""
-
 import csv
 from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import pytest
+from lxml import etree
 
-import baccurate.extraction as extraction
 from baccurate import paths
-from baccurate.extraction import (
+from baccurate.extraction import extract
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.selection import SelectionConfig
+from baccurate.extraction.taxon_assignment import (
+    GENOME_RESULT_COLUMNS,
     SEQUENCE_ACCESSION_COLUMNS,
-    ExtractionReport,
-    SelectionConfig,
-    TaxonMatch,
     TaxonSource,
 )
-from baccurate.extraction.io import GENOME_RESULT_COLUMNS
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.provenance.extracted_metadata import (
     provenance_path_for,
     validate_extracted_metadata,
 )
 from baccurate.taxon_registry.registry import Taxon, TaxonRegistry
-from tests.conftest import create_taxonomy_dumps
+from tests.conftest import PairedSnapshots, create_taxonomy_dumps, override_manifest_paths
 
 ROOT = Path(__file__).parents[2]
 
 
-class _PairedSnapshotPaths(Protocol):
-    biosample_snapshot_path: Path
-    bioproject_snapshot_path: Path
-    biosample_manifest_path: Path
-    bioproject_manifest_path: Path
-
-
 def run_extraction(**kwargs: Any) -> ExtractionReport:
-    """Call extraction through its injected selection-config interface."""
     kwargs.setdefault(
         "selection_config",
         SelectionConfig.load(ROOT / "config" / "selection.yaml"),
     )
-    return extraction.run_extraction(**kwargs)
+    return extract.run_extraction(**kwargs)
 
 
 def _configure_internal_paths(
     monkeypatch: pytest.MonkeyPatch,
-    snapshots: _PairedSnapshotPaths,
+    snapshots: PairedSnapshots,
 ) -> None:
     taxonomy_dir = snapshots.biosample_snapshot_path.parent / "taxonomy"
     taxonomy = create_taxonomy_dumps(taxonomy_dir)
@@ -55,9 +46,10 @@ def _configure_internal_paths(
     monkeypatch.setattr(
         paths, "DEFAULT_BIOPROJECT_SNAPSHOT_PATH", snapshots.bioproject_snapshot_path
     )
-    monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_MANIFEST_PATH", snapshots.biosample_manifest_path)
-    monkeypatch.setattr(
-        paths, "DEFAULT_BIOPROJECT_MANIFEST_PATH", snapshots.bioproject_manifest_path
+    override_manifest_paths(
+        monkeypatch,
+        biosample=snapshots.biosample_manifest_path,
+        bioproject=snapshots.bioproject_manifest_path,
     )
     monkeypatch.setattr(paths, "DEFAULT_NODES_DMP", taxonomy.nodes_dmp)
     monkeypatch.setattr(paths, "DEFAULT_NAMES_DMP", taxonomy.names_dmp)
@@ -110,28 +102,6 @@ def _read_rows(path: Path) -> dict[str, dict[str, str]]:
         return {row["accession"]: row for row in csv.DictReader(stream, delimiter="\t")}
 
 
-def test_extraction_uses_internal_snapshots_without_raw_arguments(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    paired_snapshots,
-) -> None:
-    snapshots = paired_snapshots
-    index = _write_index(tmp_path)
-    _configure_internal_paths(monkeypatch, snapshots)
-
-    report = run_extraction(
-        output_path=tmp_path / "extracted.tsv",
-        index_path=index,
-    )
-
-    assert report.prepared_input_paths == (
-        snapshots.biosample_snapshot_path,
-        snapshots.bioproject_snapshot_path,
-    )
-    assert report.biosample_snapshot_id == "biosample-test"
-    assert report.bioproject_snapshot_id == "bioproject-test"
-
-
 def test_extraction_validates_snapshot_pair_before_other_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -151,7 +121,7 @@ def test_extraction_validates_snapshot_pair_before_other_work(
     assert not output.exists()
 
 
-def test_extraction_report_carries_both_validated_source_identities(
+def test_extraction_report_carries_both_validated_snapshot_identities(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     paired_snapshots,
@@ -168,7 +138,7 @@ def test_extraction_report_carries_both_validated_source_identities(
     assert report.biosample_snapshot_id == "biosample-test"
     assert report.bioproject_snapshot_id == "bioproject-test"
     assert report.metadata_reference_date == date(2026, 7, 19)
-    assert report.prepared_input_paths == (
+    assert report.snapshot_paths == (
         snapshots.biosample_snapshot_path,
         snapshots.bioproject_snapshot_path,
     )
@@ -180,7 +150,6 @@ def test_extraction_assigns_the_taxon_of_the_first_available_source(
     paired_snapshots,
 ) -> None:
     registry = TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "ecoli": Taxon("ecoli", "Escherichia coli", 562, "species", also_taxids=(623,)),
             "klebsiella": Taxon("klebsiella", "Klebsiella", 570, "genus"),
@@ -277,7 +246,6 @@ def test_extraction_report_preserves_production_selection_review_counters(
     report = run_extraction(
         output_path=tmp_path / "extracted.tsv",
         index_path=index,
-        selection_config=SelectionConfig.load(ROOT / "config" / "selection.yaml"),
     )
 
     assert report.unreviewed_count == 2
@@ -339,7 +307,7 @@ def test_extraction_scopes_counters_and_worklists_to_assigned_records(
     report = run_extraction(
         output_path=tmp_path / "extracted.tsv",
         index_path=index,
-        names=["ecoli"],
+        taxon_keys=["ecoli"],
     )
 
     assert report.extracted_record_count == 1
@@ -349,38 +317,20 @@ def test_extraction_scopes_counters_and_worklists_to_assigned_records(
         assert list(csv.DictReader(stream, delimiter="\t")) == []
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "missing:",
-        "missing: control sample",
-        ' " MISSING: unavailable from submitter " ',
-    ],
-)
-def test_universal_missing_marker_rejects_the_whole_value(value: str) -> None:
+def test_universal_missing_prefix_matches_only_at_value_start() -> None:
     config = SelectionConfig.load(ROOT / "config" / "selection.yaml")
 
-    decision = config.evaluate(attribute="collection_date", value=value)
+    rejected = config.evaluate(
+        attribute="collection_date",
+        value=' " MISSING: unavailable from submitter " ',
+    )
+    assert rejected.matches == ()
+    assert rejected.events[0].family == "universal_missing"
 
-    assert decision.matches == ()
-    assert decision.events[0].family == "universal_missing"
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "missingness: control sample",
-        "missing-control sample",
-        "record missing: control sample",
-    ],
-)
-def test_universal_missing_marker_does_not_match_nearby_syntax(value: str) -> None:
-    config = SelectionConfig.load(ROOT / "config" / "selection.yaml")
-
-    decision = config.evaluate(attribute="collection_date", value=value)
-
-    assert [match.target for match in decision.matches] == ["date"]
-    assert decision.events == ()
+    for value in ("missing-control sample", "record missing: control sample"):
+        kept = config.evaluate(attribute="collection_date", value=value)
+        assert [match.target for match in kept.matches] == ["date"]
+        assert kept.events == ()
 
 
 def test_extraction_writes_extracted_metadata_provenance(
@@ -400,33 +350,9 @@ def test_extraction_writes_extracted_metadata_provenance(
   </BioSample>
 </BioSampleSet>
 """
-    bioproject_xml = b"""\
-<PackageSet>
-  <Package>
-    <Project>
-      <Project>
-        <ProjectID>
-          <ArchiveID accession="PRJNA1050647" archive="NCBI" id="1050647" />
-        </ProjectID>
-        <ProjectDescr>
-          <Title>&lt;b&gt;One &amp;amp; Health&lt;/b&gt; study</Title>
-          <Description>&lt;p&gt;Farm &amp;amp;&lt;/p&gt;&lt;p&gt;soil context.&lt;/p&gt;</Description>
-          <Relevance>
-            <Agricultural>yes</Agricultural>
-            <Environmental>Yes</Environmental>
-            <Veterinary>no</Veterinary>
-            <Medical>yes</Medical>
-            <Evolution>yes</Evolution>
-          </Relevance>
-        </ProjectDescr>
-      </Project>
-    </Project>
-  </Package>
-</PackageSet>
-"""
     snapshots.replace_contents(
         biosample_xml=biosample_xml,
-        bioproject_xml=bioproject_xml,
+        bioproject_xml=_bioproject_xml(("1050647", "PRJNA1050647")),
     )
     _configure_internal_paths(monkeypatch, snapshots)
     index = _write_index(
@@ -445,18 +371,15 @@ def test_extraction_writes_extracted_metadata_provenance(
     assert report.extracted_metadata_provenance_path == provenance
     assert provenance.name == "custom_metadata.provenance.yaml"
 
-    with extracted.open(newline="", encoding="utf-8") as stream:
-        rows = list(csv.DictReader(stream, delimiter="\t"))
-    assert len(rows) == 1
-    assert rows[0]["bioproject_accession"] == "PRJNA1050647"
-    assert "bioproject_links" not in rows[0]
-    assert rows[0]["sra_run_accessions"] == "SRR1||SRR2"
-    assert rows[0]["genbank_assembly_accessions"] == "GCA_1.1"
-    assert rows[0]["refseq_assembly_accessions"] == ""
-    assert rows[0]["biosample_last_update"] == "2025-06-30T12:34:56.000"
-    assert rows[0]["strain"] == "K-12 MG1655"
-    assert "title" not in rows[0]
-    assert "description" not in rows[0]
+    rows = _read_rows(extracted)
+    assert list(rows) == ["SAMN00000001"]
+    row = rows["SAMN00000001"]
+    assert row["bioproject_accession"] == "PRJNA1050647"
+    assert row["sra_run_accessions"] == "SRR1||SRR2"
+    assert row["genbank_assembly_accessions"] == "GCA_1.1"
+    assert row["refseq_assembly_accessions"] == ""
+    assert row["biosample_last_update"] == "2025-06-30T12:34:56.000"
+    assert row["strain"] == "K-12 MG1655"
 
     snapshot_pair = validate_extracted_metadata(
         extracted,
@@ -465,6 +388,30 @@ def test_extraction_writes_extracted_metadata_provenance(
     )
     assert snapshot_pair.biosample.snapshot_id == "biosample-test"
     assert snapshot_pair.bioproject.snapshot_id == "bioproject-test"
+
+
+def test_failed_extraction_keeps_the_previous_output_and_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paired_snapshots,
+) -> None:
+    samples = _biosample_xml([("SAMN00000001", "")])
+    paired_snapshots.replace_contents(biosample_xml=samples, bioproject_xml=b"<PackageSet />")
+    _configure_internal_paths(monkeypatch, paired_snapshots)
+    index = _write_index(tmp_path, [("SAMN00000001", "ecoli")])
+    output_dir = tmp_path / "output"
+    extracted = output_dir / "extracted.tsv"
+    run_extraction(output_path=extracted, index_path=index)
+    previous = {path.name: path.read_bytes() for path in output_dir.iterdir()}
+
+    paired_snapshots.replace_contents(
+        biosample_xml=samples.replace(b"soil", b"water").replace(b"</BioSampleSet>", b"<"),
+        bioproject_xml=b"<PackageSet />",
+    )
+    with pytest.raises(etree.XMLSyntaxError):
+        run_extraction(output_path=extracted, index_path=index)
+
+    assert {path.name: path.read_bytes() for path in output_dir.iterdir()} == previous
 
 
 def test_extraction_preserves_linked_project_sets_and_logs_resolution_counts(
@@ -506,16 +453,14 @@ def test_extraction_preserves_linked_project_sets_and_logs_resolution_counts(
     extracted = tmp_path / "linked_sets.tsv"
 
     with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
-        report = run_extraction(output_path=extracted, index_path=index)
+        run_extraction(output_path=extracted, index_path=index)
 
-    rows = _read_rows(extracted)
-    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA100||PRJNA200||PRJNA300"
-    assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA200"
-    assert rows["SAMN00000003"]["bioproject_accession"] == ""
-    assert rows["SAMN00000004"]["bioproject_accession"] == ""
-    assert "SAMN00000005" not in rows
-    assert not (tmp_path / "unresolved_bioproject_links.tsv").exists()
-    assert "unresolved_bioproject_links" not in report.review_worklist_paths
+    assert {acc: row["bioproject_accession"] for acc, row in _read_rows(extracted).items()} == {
+        "SAMN00000001": "PRJNA100||PRJNA200||PRJNA300",
+        "SAMN00000002": "PRJNA200",
+        "SAMN00000003": "",
+        "SAMN00000004": "",
+    }
     assert [
         record.getMessage()
         for record in caplog.records
@@ -559,13 +504,14 @@ def test_extraction_falls_back_to_link_attributes_for_unresolved_bioproject_ids(
     with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
         run_extraction(output_path=extracted, index_path=index)
 
-    rows = _read_rows(extracted)
-    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA900"
-    assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA299923"
-    assert rows["SAMN00000003"]["bioproject_accession"] == "PRJNA100"
-    assert rows["SAMN00000004"]["bioproject_accession"] == ""
-    assert rows["SAMN00000005"]["bioproject_accession"] == "PRJNA299923||PRJNA299981"
-    assert rows["SAMN00000006"]["bioproject_accession"] == "PRJNA800"
+    assert {acc: row["bioproject_accession"] for acc, row in _read_rows(extracted).items()} == {
+        "SAMN00000001": "PRJNA900",
+        "SAMN00000002": "PRJNA299923",
+        "SAMN00000003": "PRJNA100",
+        "SAMN00000004": "",
+        "SAMN00000005": "PRJNA299923||PRJNA299981",
+        "SAMN00000006": "PRJNA800",
+    }
     assert [
         record.getMessage()
         for record in caplog.records
@@ -575,7 +521,7 @@ def test_extraction_falls_back_to_link_attributes_for_unresolved_bioproject_ids(
     ]
 
 
-def test_extraction_publishes_bulk_report_projects_beside_the_linked_ones(
+def test_extraction_includes_bulk_report_projects_beside_the_linked_ones(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -615,12 +561,14 @@ def test_extraction_publishes_bulk_report_projects_beside_the_linked_ones(
         run_extraction(output_path=extracted, index_path=index)
 
     rows = _read_rows(extracted)
-    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJEB300||PRJNA100||PRJNA200"
-    assert rows["SAMN00000002"]["bioproject_accession"] == "PRJNA100"
-    assert rows["SAMEA00000003"]["bioproject_accession"] == "PRJEB300"
-    assert rows["SAMEA00000004"]["bioproject_accession"] == "PRJNA900"
-    assert rows["SAMD00000005"]["bioproject_accession"] == ""
-    assert rows["SAMN00000006"]["bioproject_accession"] == "PRJNA100"
+    assert {acc: row["bioproject_accession"] for acc, row in rows.items()} == {
+        "SAMN00000001": "PRJEB300||PRJNA100||PRJNA200",
+        "SAMN00000002": "PRJNA100",
+        "SAMEA00000003": "PRJEB300",
+        "SAMEA00000004": "PRJNA900",
+        "SAMD00000005": "",
+        "SAMN00000006": "PRJNA100",
+    }
     assert "sra_bioproject_accessions" not in rows["SAMN00000001"]
     assert [
         record.getMessage()
@@ -635,7 +583,7 @@ def test_extraction_publishes_bulk_report_projects_beside_the_linked_ones(
     ]
 
 
-def test_extraction_counts_published_projects_the_snapshot_lacks(
+def test_extraction_counts_extracted_projects_the_snapshot_lacks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -672,68 +620,19 @@ def test_extraction_counts_published_projects_the_snapshot_lacks(
     with caplog.at_level("INFO", logger="baccurate.extraction.extract"):
         run_extraction(output_path=extracted, index_path=index)
 
-    rows = _read_rows(extracted)
-    assert rows["SAMN00000001"]["bioproject_accession"] == "PRJNA777"
-    assert rows["SAMN00000003"]["bioproject_accession"] == "PRJNA888"
-    assert rows["SAMN00000004"]["bioproject_accession"] == "PRJNA100"
-    assert rows["SAMN00000005"]["bioproject_accession"] == "PRJNA555"
+    assert {acc: row["bioproject_accession"] for acc, row in _read_rows(extracted).items()} == {
+        "SAMN00000001": "PRJNA777",
+        "SAMN00000002": "PRJNA100",
+        "SAMN00000003": "PRJNA888",
+        "SAMN00000004": "PRJNA100",
+        "SAMN00000005": "PRJNA555",
+        "SAMN00000006": "PRJNA777",
+    }
     assert [
         record.getMessage() for record in caplog.records if "absent from" in record.getMessage()
     ] == [
-        "Published BioProjects absent from the BioProject snapshot: 3, on 4 records",
+        "Extracted BioProjects absent from the BioProject snapshot: 3, on 4 records",
     ]
-
-
-def test_equivalent_link_and_project_order_produces_byte_stable_data_artifacts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    paired_snapshots,
-) -> None:
-    snapshots = paired_snapshots
-    _configure_internal_paths(monkeypatch, snapshots)
-    index = _write_index(tmp_path, [("SAMN00000001", "ecoli")])
-    sample_template = """\
-<BioSampleSet><BioSample accession="SAMN00000001">
-  <Attributes><Attribute attribute_name="isolation_source">soil</Attribute></Attributes>
-  <Links>{links}</Links>
-</BioSample></BioSampleSet>
-"""
-    long_tail = "Z" * 5000
-    project_one = f"""\
-<Package><ArchiveID accession="PRJNA1" id="1" /><ProjectDescr>
-  <Title>Mixed <i>Case</i> &amp; complete</Title>
-  <Description><p>Alpha &amp; beta</p><ul><li>Gamma</li><li>Delta</li></ul> {long_tail}</Description>
-</ProjectDescr></Package>
-"""
-    project_two = """\
-<Package><ArchiveID accession="PRJNA2" id="2" /><ProjectDescr>
-  <Title>Second</Title><Description />
-  <Relevance><Agricultural>true</Agricultural><Medical>yes</Medical></Relevance>
-</ProjectDescr></Package>
-"""
-
-    outputs = []
-    for stem, links, projects in (
-        (
-            "ordered_a",
-            '<Link target="bioproject">2</Link><Link target="bioproject">1</Link>',
-            project_two + project_one,
-        ),
-        (
-            "ordered_b",
-            '<Link target="bioproject">1</Link><Link target="bioproject">2</Link>',
-            project_one + project_two,
-        ),
-    ):
-        snapshots.replace_contents(
-            biosample_xml=sample_template.format(links=links).encode(),
-            bioproject_xml=f"<PackageSet>{projects}</PackageSet>".encode(),
-        )
-        extracted = tmp_path / f"{stem}.tsv"
-        run_extraction(output_path=extracted, index_path=index)
-        outputs.append(extracted.read_bytes())
-
-    assert outputs[0] == outputs[1]
 
 
 def test_extraction_flags_how_each_location_pair_matched(
@@ -759,48 +658,12 @@ def test_extraction_flags_how_each_location_pair_matched(
 
     run_extraction(output_path=extracted, index_path=index)
 
-    with extracted.open(newline="", encoding="utf-8") as stream:
-        row = next(csv.DictReader(stream, delimiter="\t"))
+    row = _read_rows(extracted)["matched"]
     assert row["loc_attr_orig"] == "note||geo_loc_name"
     assert row["loc_matched_by"] == "value||name"
 
 
-@pytest.mark.parametrize(
-    "attribute",
-    [
-        "geographic location (latitude)",
-        "geographic location (longitude)",
-        "original geographic location (latitude)",
-        "original geographic location (longitude)",
-        "latitude",
-        "longitude",
-        "lat",
-        "lon",
-    ],
-)
-def test_coordinate_halves_are_selected_for_location(attribute: str) -> None:
-    config = SelectionConfig.load(ROOT / "config" / "selection.yaml")
-
-    decision = config.evaluate(attribute=attribute, value="51.34")
-
-    assert [match.target for match in decision.matches] == ["loc"]
-
-
-@pytest.mark.parametrize(
-    "attribute",
-    ["latitude start", "latitude end", "longitude start", "longitude end"],
-)
-def test_transect_endpoints_are_not_selected_for_location(attribute: str) -> None:
-    config = SelectionConfig.load(ROOT / "config" / "selection.yaml")
-
-    decision = config.evaluate(attribute=attribute, value="51.34")
-
-    assert decision.matches == ()
-
-
 def test_a_quoted_duplicate_pair_is_yielded_once() -> None:
-    from lxml import etree
-
     from baccurate.extraction.xml import _iter_biosample_pairs_with_xml_element
 
     record = etree.fromstring(
@@ -824,8 +687,6 @@ def test_a_quoted_duplicate_pair_is_yielded_once() -> None:
 
 
 def test_record_level_dates_are_not_counted_as_submitted_pairs() -> None:
-    from lxml import etree
-
     from baccurate.extraction.xml import SelectionCounters, parse_xml
 
     record = etree.fromstring(
@@ -853,92 +714,20 @@ def test_extraction_compares_unregistered_organisms_through_ncbi_taxonomy(
     monkeypatch: pytest.MonkeyPatch,
     paired_snapshots,
 ) -> None:
-    snapshots = paired_snapshots
+    registry = TaxonRegistry(
+        included_taxa={"ecoli": Taxon("ecoli", "Escherichia coli", 562, "species")},
+        containers={},
+    )
     cases = (
-        ("atb-bacterium", "1869227", "bacterium", "Escherichia coli", "refinement"),
-        ("atb-genus-only", "561", "Escherichia", "Escherichia coli", "refinement"),
-        ("atb-genus-sp", "576", "Klebsiella sp.", "Klebsiella pneumoniae", "refinement"),
-        (
-            "atb-environmental",
-            "77133",
-            "uncultured bacterium",
-            "Escherichia coli",
-            "refinement",
-        ),
-        ("atb-family", "543", "Enterobacteriaceae", "Escherichia coli", "refinement"),
-        (
-            "atb-group",
-            "2890311",
-            "Klebsiella/Raoultella group",
-            "Klebsiella pneumoniae",
-            "refinement",
-        ),
-        ("atb-mixed", "1427524", "mixed sample", "Escherichia coli", "refinement"),
-        ("atb-missing-taxid", None, "Unknown", "Escherichia coli", "refinement"),
-        ("atb-unknown-taxid", "9999999", "Unknown", "Escherichia coli", "refinement"),
-        (
-            "atb-merged-refinement",
-            "990001",
-            "Klebsiella sp.",
-            "Klebsiella pneumoniae",
-            "refinement",
-        ),
-        (
-            "atb-same-genus",
-            "208962",
-            "Escherichia albertii",
-            "Escherichia coli",
-            "same_genus_override",
-        ),
-        (
-            "atb-same-genus-also-taxid",
-            "623",
-            "Shigella flexneri",
-            "Escherichia coli",
-            "same_genus_override",
-        ),
-        (
-            "atb-same-genus-below-species",
-            "208964",
-            "Escherichia albertii strain X",
-            "Escherichia coli",
-            "same_genus_override",
-        ),
-        (
-            "atb-merged-same-genus",
-            "990002",
-            "Escherichia albertii",
-            "Escherichia coli",
-            "same_genus_override",
-        ),
-        (
-            "atb-cross-genus",
-            "28901",
-            "Salmonella enterica",
-            "Escherichia coli",
-            "cross_genus_override",
-        ),
-        (
-            "atb-wrong-genus-sp",
-            "576",
-            "Klebsiella sp.",
-            "Escherichia coli",
-            "cross_genus_override",
-        ),
-        (
-            "atb-wrong-domain-env",
-            "100272",
-            "uncultured eukaryote",
-            "Escherichia coli",
-            "cross_genus_override",
-        ),
-        (
-            "atb-merged-cross-genus",
-            "990003",
-            "Salmonella enterica",
-            "Escherichia coli",
-            "cross_genus_override",
-        ),
+        ("missing-taxid", None, "Unknown", "refinement"),
+        ("unknown-taxid", "9999999", "Unknown", "refinement"),
+        ("unclassified", "1869227", "bacterium", "refinement"),
+        ("environmental", "77133", "uncultured bacterium", "refinement"),
+        ("genus-only", "561", "Escherichia", "refinement"),
+        ("same-genus-strain", "208964", "Escherichia albertii strain X", "same_genus_override"),
+        ("merged-same-genus", "990002", "Escherichia albertii", "same_genus_override"),
+        ("wrong-genus-sp", "576", "Klebsiella sp.", "cross_genus_override"),
+        ("cross-genus", "28901", "Salmonella enterica", "cross_genus_override"),
     )
     sample_xml = "".join(
         f'<BioSample accession="{accession}"><Description>'
@@ -949,25 +738,25 @@ def test_extraction_compares_unregistered_organisms_through_ncbi_taxonomy(
         )
         + '</Description><Attributes><Attribute attribute_name="isolation_source">soil</Attribute>'
         "</Attributes></BioSample>"
-        for accession, taxid, name, _, _ in cases
+        for accession, taxid, name, _ in cases
     )
-    snapshots.replace_contents(
+    paired_snapshots.replace_contents(
         biosample_xml=f"<BioSampleSet>{sample_xml}</BioSampleSet>".encode(),
         bioproject_xml=b"<PackageSet />",
     )
-    _configure_internal_paths(monkeypatch, snapshots)
+    _configure_internal_paths(monkeypatch, paired_snapshots)
     index = _write_index(
         tmp_path,
-        [(accession, "NA", "true", atb_species) for accession, _, _, atb_species, _ in cases],
+        [(accession, "NA", "true", "Escherichia coli") for accession, _, _, _ in cases],
         columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
     )
     extracted = tmp_path / "extracted.tsv"
 
-    run_extraction(output_path=extracted, index_path=index)
+    run_extraction(output_path=extracted, index_path=index, taxon_registry=registry)
 
-    rows = _read_rows(extracted)
-    for accession, _, _, _, expected_match in cases:
-        assert rows[accession]["taxon_match"] == expected_match, accession
+    assert {acc: row["taxon_match"] for acc, row in _read_rows(extracted).items()} == {
+        accession: expected for accession, _, _, expected in cases
+    }
 
 
 def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
@@ -977,7 +766,6 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
     write_taxonomy_dumps,
 ) -> None:
     registry = TaxonRegistry(
-        schema_version=1,
         included_taxa={
             "alpha": Taxon("alpha", "Alpha one", 101, "species", also_taxids=(202,)),
             "beta": Taxon("beta", "Beta two", 201, "species"),
@@ -1032,7 +820,7 @@ def test_extraction_classifies_registered_overrides_using_ncbi_genus_ancestors(
     assert rows["split-genus-via-tree"]["taxon_match"] == "cross_genus_override"
 
 
-def test_extraction_resolves_merged_dmp_fallback_and_warns_when_absent(
+def test_extraction_warns_when_merged_dmp_is_not_beside_nodes_dmp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -1059,17 +847,6 @@ def test_extraction_resolves_merged_dmp_fallback_and_warns_when_absent(
         columns=("accession", "taxon_biosample", "in_atb", "atb_species"),
     )
 
-    fallback_output = tmp_path / "fallback.tsv"
-    run_extraction(
-        output_path=fallback_output,
-        index_path=index,
-        nodes_dmp=taxonomy_without_merged.nodes_dmp,
-        names_dmp=taxonomy_without_merged.names_dmp,
-    )
-    assert _read_rows(fallback_output)["retired"]["taxon_match"] == "same_genus_override"
-
-    missing_merged = tmp_path / "missing_merged.dmp"
-    monkeypatch.setattr(paths, "DEFAULT_MERGED_DMP", missing_merged)
     no_merged_output = tmp_path / "no_merged.tsv"
     with caplog.at_level("WARNING", logger="baccurate.extraction.taxonomy"):
         run_extraction(

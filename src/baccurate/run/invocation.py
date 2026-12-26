@@ -7,15 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from baccurate import snapshots
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
-from baccurate.extraction import SelectionConfig
 from baccurate.paths import (
     CONFIG_DIR,
-    DEFAULT_BIOPROJECT_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
     DEFAULT_EXTRACTED_TSV,
-    DEFAULT_INDEX_TSV,
     DEFAULT_NAMES_DMP,
     DEFAULT_NODES_DMP,
     OUTPUT_DIR,
@@ -31,13 +27,6 @@ from baccurate.targets import (
 )
 from baccurate.taxon_registry.registry import TaxonRegistry, load_taxon_registry
 
-STANDARDIZATION_TARGETS: tuple[StandardizationTarget, ...] = (
-    StandardizationTarget.HOST,
-    StandardizationTarget.DATE,
-    StandardizationTarget.LOCATION,
-    StandardizationTarget.ISOLATION_SOURCE,
-)
-
 
 @dataclass(frozen=True, slots=True)
 class RunInvocation:
@@ -51,10 +40,7 @@ class RunInvocation:
     active_targets: tuple[StandardizationTarget, ...]
     extracted_metadata_path: Path
     config: RunConfig
-    selection_config: SelectionConfig | None
     outputs: RunOutputs
-    biosample_input_path: Path
-    index_path: Path
     taxon_keys: list[str]
     extraction_taxon_keys: list[str] | None
     disable_progress: bool
@@ -62,8 +48,6 @@ class RunInvocation:
     normalized_options: dict[str, object]
     llm_settings: LLMSettings
     model_identifiers: dict[str, str | None]
-    biosample_manifest_path: Path
-    bioproject_manifest_path: Path
 
 
 def _model_identifiers(
@@ -97,7 +81,7 @@ def resolve_invocation(
         "--standardize",
         dest="standardization_targets",
         nargs="*",
-        choices=[target.value for target in STANDARDIZATION_TARGETS],
+        choices=[target.value for target in StandardizationTarget],
         help=(
             "Specific standardization targets to run. "
             "If omitted, all standardization targets are run."
@@ -172,11 +156,11 @@ def resolve_invocation(
     active_targets = (
         tuple(
             target
-            for target in STANDARDIZATION_TARGETS
+            for target in StandardizationTarget
             if target.value in args.standardization_targets
         )
         if args.standardization_targets
-        else STANDARDIZATION_TARGETS
+        else tuple(StandardizationTarget)
     )
     extracted_metadata_path = args.extracted_metadata or DEFAULT_EXTRACTED_TSV
     # Selected config is validated here so that invalid config fails before this run
@@ -187,7 +171,6 @@ def resolve_invocation(
         requested_standardization_targets=tuple(target.value for target in active_targets),
         extraction_required=not extracted_metadata_path.exists(),
     )
-    selection_config = run_config.selection_config
 
     run_name = args.run_name or datetime.now().strftime("%Y-%m-%d_%H-%M")
     try:
@@ -208,9 +191,6 @@ def resolve_invocation(
     if collision is not None and not args.force:
         parser.error(f"output already exists: {collision}. Pass --force to replace it.")
 
-    biosample_input_path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
-    index_path = DEFAULT_INDEX_TSV
-
     names = list(registry.expand(args.names) if args.names else registry.taxon_keys)
 
     # Default location -> extract all taxa; explicit path -> extract only the named ones.
@@ -219,8 +199,8 @@ def resolve_invocation(
     disable_progress = args.quiet
     configuration_paths = [
         TAXA_YAML,
-        DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-        DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        snapshots.manifest_path("biosample"),
+        snapshots.manifest_path("bioproject"),
     ]
     # The taxon registry is resolved before argument parsing; remaining config
     # filenames are resolved after target and extraction selection.
@@ -228,7 +208,7 @@ def resolve_invocation(
         args.config_dir / CONFIG_FILENAMES[config_slot]
         for config_slot in run_config_slots(
             active_targets,
-            extraction_required=selection_config is not None,
+            extraction_required=run_config.selection_config is not None,
         )
     )
     normalized_options = {
@@ -257,10 +237,7 @@ def resolve_invocation(
         active_targets=active_targets,
         extracted_metadata_path=extracted_metadata_path,
         config=run_config,
-        selection_config=selection_config,
         outputs=outputs,
-        biosample_input_path=biosample_input_path,
-        index_path=index_path,
         taxon_keys=names,
         extraction_taxon_keys=extraction_names,
         disable_progress=disable_progress,
@@ -268,6 +245,4 @@ def resolve_invocation(
         normalized_options=normalized_options,
         llm_settings=llm_settings,
         model_identifiers=model_identifiers,
-        biosample_manifest_path=DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-        bioproject_manifest_path=DEFAULT_BIOPROJECT_MANIFEST_PATH,
     )

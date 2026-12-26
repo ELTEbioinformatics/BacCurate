@@ -4,7 +4,7 @@
 lines from the standardizers don't interfere with the bar.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, nullcontext
 
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
@@ -37,16 +37,10 @@ def make_progress_bar(
     )
 
 
-@contextmanager
-def progress_context(disable: bool = False):
+def progress_context(disable: bool = False) -> AbstractContextManager[None]:
     """Route `logging` output through `tqdm.write` while the context is active.
 
     When bars are disabled, the context does nothing and preserves the log
     formatting used in a run without progress bars.
     """
-    if disable:
-        with nullcontext():
-            yield
-    else:
-        with logging_redirect_tqdm():
-            yield
+    return nullcontext() if disable else logging_redirect_tqdm()

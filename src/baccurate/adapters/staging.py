@@ -1,4 +1,4 @@
-"""Write output files beside their paths and replace the paths only after every file is written."""
+"""Replace output files together using sibling temporary files."""
 
 import os
 import tempfile

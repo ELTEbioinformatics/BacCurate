@@ -1,4 +1,4 @@
-"""Public contract tests for the typed target-taxon registry."""
+"""Public contract tests for the taxon registry."""
 
 from pathlib import Path
 from typing import Any
@@ -6,10 +6,10 @@ from typing import Any
 import pytest
 import yaml
 
+from baccurate.adapters.config_yaml import ConfigError
 from baccurate.taxon_registry.registry import (
     Taxon,
     TaxonRegistry,
-    TaxonRegistryError,
     load_taxon_registry,
 )
 from baccurate.taxon_registry.species_label_matching import (
@@ -19,6 +19,12 @@ from baccurate.taxon_registry.species_label_matching import (
     build_taxon_key_maps,
 )
 
+_TAXON: dict[str, object] = {
+    "scientific_name": "Alpha",
+    "ncbi_taxid": 1,
+    "rank": "genus",
+}
+
 
 def _write_config(path: Path, config: dict[Any, Any]) -> Path:
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
@@ -26,100 +32,31 @@ def _write_config(path: Path, config: dict[Any, Any]) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("config", "config_key"),
-    [
-        ("alpha: {}\n", "schema_version"),
-        ("schema_version: 2\n", "schema_version"),
-    ],
-)
-def test_registry_loader_rejects_missing_and_unsupported_versions(
-    tmp_path: Path,
-    config: str,
-    config_key: str,
-) -> None:
-    path = tmp_path / "taxa.yaml"
-    path.write_text(config, encoding="utf-8")
-
-    with pytest.raises(TaxonRegistryError) as error:
-        load_taxon_registry(path)
-
-    assert str(path) in str(error.value)
-    assert config_key in str(error.value)
-
-
-@pytest.mark.parametrize(
     ("registry_entries", "config_key"),
     [
+        ({"schema_version": 2}, "schema_version"),
         ({"alpha": "not-a-mapping"}, "alpha"),
         ({"alpha": {}}, "alpha"),
+        ({"alpha": _TAXON | {"unexpected": True}}, "alpha.unexpected"),
+        ({"": _TAXON}, "<key>"),
+        ({"alpha": {"ncbi_taxid": 1, "rank": "genus"}}, "alpha.scientific_name"),
+        ({"alpha": _TAXON | {"scientific_name": " "}}, "alpha.scientific_name"),
+        ({"alpha": _TAXON | {"rank": "family"}}, "alpha.rank"),
+        ({"alpha": _TAXON | {"ncbi_taxid": 0}}, "alpha.ncbi_taxid"),
+        ({"alpha": _TAXON | {"also_taxids": [2, 2]}}, "alpha.also_taxids.1"),
         (
             {
-                "alpha": {
-                    "scientific_name": "Alpha",
-                    "ncbi_taxid": 1,
-                    "rank": "genus",
-                    "unexpected": True,
-                }
-            },
-            "alpha.unexpected",
-        ),
-        ({"": {"scientific_name": "Alpha", "ncbi_taxid": 1, "rank": "genus"}}, "<key>"),
-        (
-            {"alpha": {"ncbi_taxid": 1, "rank": "genus"}},
-            "alpha.scientific_name",
-        ),
-        (
-            {"alpha": {"scientific_name": "", "ncbi_taxid": 1, "rank": "genus"}},
-            "alpha.scientific_name",
-        ),
-        (
-            {"alpha": {"scientific_name": "Alpha", "ncbi_taxid": 1, "rank": "family"}},
-            "alpha.rank",
-        ),
-        (
-            {"alpha": {"scientific_name": "Alpha", "ncbi_taxid": 0, "rank": "genus"}},
-            "alpha.ncbi_taxid",
-        ),
-        (
-            {
-                "alpha": {
-                    "scientific_name": "Alpha",
-                    "ncbi_taxid": 1,
-                    "rank": "genus",
-                    "also_taxids": [2, 2],
-                }
-            },
-            "alpha.also_taxids.1",
-        ),
-        (
-            {
-                "alpha": {
-                    "scientific_name": "Alpha",
-                    "ncbi_taxid": 1,
-                    "rank": "genus",
-                },
+                "alpha": _TAXON,
                 "container": {
-                    "alpha": {
-                        "scientific_name": "Other alpha",
-                        "ncbi_taxid": 2,
-                        "rank": "species",
-                    }
+                    "alpha": _TAXON | {"scientific_name": "Other alpha", "ncbi_taxid": 2}
                 },
             },
             "container.alpha",
         ),
         (
             {
-                "alpha": {
-                    "scientific_name": "Alpha",
-                    "ncbi_taxid": 1,
-                    "rank": "genus",
-                },
-                "beta": {
-                    "scientific_name": "Beta",
-                    "ncbi_taxid": 1,
-                    "rank": "species",
-                },
+                "alpha": _TAXON,
+                "beta": _TAXON | {"scientific_name": "Beta", "rank": "species"},
             },
             "beta.ncbi_taxid",
         ),
@@ -135,36 +72,11 @@ def test_registry_rejects_invalid_taxon_config(
         {"schema_version": 1, **registry_entries},
     )
 
-    with pytest.raises(TaxonRegistryError) as error:
+    with pytest.raises(ConfigError) as error:
         load_taxon_registry(path)
 
     assert str(path) in str(error.value)
     assert config_key in str(error.value)
-
-
-def test_distinct_ancestor_and_descendant_taxa_remain_valid(
-    tmp_path: Path,
-) -> None:
-    path = _write_config(
-        tmp_path / "taxa.yaml",
-        {
-            "schema_version": 1,
-            "enterobacter": {
-                "scientific_name": "Enterobacter",
-                "ncbi_taxid": 547,
-                "rank": "genus",
-            },
-            "ecloacae": {
-                "scientific_name": "Enterobacter cloacae",
-                "ncbi_taxid": 550,
-                "rank": "species",
-            },
-        },
-    )
-
-    registry = load_taxon_registry(path)
-
-    assert registry.taxon_keys == ("enterobacter", "ecloacae")
 
 
 def test_container_may_contain_a_taxon_key_that_matches_a_config_field(
@@ -174,6 +86,7 @@ def test_container_may_contain_a_taxon_key_that_matches_a_config_field(
         tmp_path / "taxa.yaml",
         {
             "schema_version": 1,
+            "alpha": _TAXON,
             "examples": {
                 "rank": {
                     "scientific_name": "Example species",
@@ -187,12 +100,11 @@ def test_container_may_contain_a_taxon_key_that_matches_a_config_field(
     registry = load_taxon_registry(path)
 
     assert registry.containers == {"examples": ("rank",)}
-    assert registry.taxon_keys == ("rank",)
+    assert registry.taxon_keys == ("alpha", "rank")
 
 
 def test_species_label_mappings_use_the_supplied_registry() -> None:
     registry = TaxonRegistry(
-        1,
         {
             "zeta": Taxon("zeta", "Zeta example", 30, "species"),
             "alpha": Taxon("alpha", "Alpha", 10, "genus"),

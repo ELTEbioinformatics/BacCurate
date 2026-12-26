@@ -2,13 +2,12 @@
 
 from collections.abc import Iterable
 
-from baccurate.extraction.io import (
+from baccurate.extraction.selection import EXTRACTION_TARGET_ORDER, SelectionDecision
+from baccurate.extraction.taxon_assignment import (
     SEQUENCE_ACCESSION_COLUMNS,
     TAXON_COLUMNS,
     TaxonAssignment,
 )
-from baccurate.extraction.metadata_types import EXTRACTION_TARGET_ORDER
-from baccurate.extraction.selection import SelectionDecision
 from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.targets import (
     LOCATION_NAME_MATCH,
@@ -27,9 +26,6 @@ COLUMNS = [
     "loc_matched_by",
 ] + [f"{target}_{kind}_orig" for target in EXTRACTION_TARGET_ORDER for kind in ("attr", "val")]
 
-# Spool-only; dropped from final output.
-INTERMEDIATE_COLUMNS = ["bioproject_links", *COLUMNS]
-
 
 def extracted_metadata_row(
     *,
@@ -37,19 +33,17 @@ def extracted_metadata_row(
     assignment: TaxonAssignment,
     ncbi_organism: str,
     taxon_match: TaxonMatch,
-    bioproject_links: str,
     bioproject_accession: str,
     decisions: Iterable[SelectionDecision],
-) -> list[str] | None:
-    """Return one intermediate extracted-metadata row for a BioSample record, or None."""
-    raw_pairs: dict[str, tuple[list[str], list[str]]] = {
+) -> list[str]:
+    """Return the extracted-metadata row of one BioSample record, in COLUMNS order."""
+    selected_by_target: dict[str, tuple[list[str], list[str]]] = {
         target: ([], []) for target in EXTRACTION_TARGET_ORDER
     }
     date_categories: list[str] = []
     location_match_flags: list[str] = []
     biosample_last_update = ""
     strain = ""
-    found = False
 
     for decision in decisions:
         if decision.xml_element == "biosample_root" and decision.attribute == "last_update":
@@ -57,8 +51,7 @@ def extracted_metadata_row(
         if decision.attribute == "strain" and not strain:
             strain = decision.value
         for match in decision.matches:
-            found = True
-            attributes, values = raw_pairs[match.target]
+            attributes, values = selected_by_target[match.target]
             attributes.append(decision.attribute or "")
             values.append(decision.value)
             if match.target == "date":
@@ -67,11 +60,7 @@ def extracted_metadata_row(
                 flag = LOCATION_VALUE_MATCH if match.matched_by_value else LOCATION_NAME_MATCH
                 location_match_flags.append(flag)
 
-    if not found:
-        return None
-
     extracted_metadata_values = [
-        bioproject_links,
         accession,
         bioproject_accession,
         *assignment.sequence_accessions,
@@ -89,6 +78,6 @@ def extracted_metadata_row(
         "||".join(location_match_flags),
     ]
     for target in EXTRACTION_TARGET_ORDER:
-        attributes, values = raw_pairs[target]
+        attributes, values = selected_by_target[target]
         extracted_metadata_values.extend(("||".join(attributes), "||".join(values)))
     return extracted_metadata_values

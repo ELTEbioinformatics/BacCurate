@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import logging
-import zlib
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.prerequisites import require_files
+from baccurate.adapters.staging import staged_outputs
+from baccurate.preparation import sequence_accessions
+from baccurate.preparation.inputs import require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
-from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.biosample_index import (
     BiosampleIndexInputs,
     BiosampleIndexOutput,
@@ -24,28 +23,18 @@ from baccurate.provenance.biosample_index import (
 )
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
+from baccurate.snapshots import BULK_REPORT_KEYS, INDEX_MANIFEST_KEYS, SNAPSHOTS
 from baccurate.taxon_registry.species_label_matching import NA
 
 log = logging.getLogger(__name__)
 
-MANIFEST_LABELS = {
-    "biosample": "BioSample",
-    "biosample_dump": "BioSample Dump",
-    "taxonomy": "NCBI Taxonomy",
-    "sra": "SRA",
-    "genbank": "GenBank Assembly",
-    "refseq": "RefSeq Assembly",
-    "atb": "AllTheBacteria",
-    "ani": "NCBI ANI",
-}
-MULTI_FILE_MANIFESTS = frozenset({"taxonomy", "ani"})
-
-SEQUENCE_ACCESSION_INTERMEDIATES = (
-    ("sra_runs.tsv.gz", "sra_run_accessions"),
-    ("genbank_assemblies.tsv.gz", "genbank_assembly_accessions"),
-    ("refseq_assemblies.tsv.gz", "refseq_assembly_accessions"),
-    ("sra_bioprojects.tsv.gz", "sra_bioproject_accessions"),
-    ("genbank_bioprojects.tsv.gz", "genbank_bioproject_accessions"),
+SEQUENCE_ACCESSION_INTERMEDIATES: tuple[tuple[str, str], ...] = (
+    *(report.sequence_table for report in sequence_accessions.BULK_REPORTS.values()),
+    *(
+        report.bioproject_table
+        for report in sequence_accessions.BULK_REPORTS.values()
+        if report.bioproject_table is not None
+    ),
 )
 COLUMNS = [
     "accession",
@@ -122,16 +111,15 @@ def load_biosample_linked_accession_column(
 def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, ManifestRecord]:
     manifests = {}
     records: dict[str, ManifestRecord] = {}
-    for key in MANIFEST_LABELS:
+    for key in INDEX_MANIFEST_KEYS:
+        spec = SNAPSHOTS[key]
         manifest_path = manifest_paths[key]
-        manifest_type = (
-            MultiFileSnapshotManifest if key in MULTI_FILE_MANIFESTS else SnapshotManifest
-        )
+        manifest_type = MultiFileSnapshotManifest if spec.is_multi_file else SnapshotManifest
         manifest = manifest_type.load(manifest_path)
         manifest_sha256 = sha256_file(manifest_path)
         log.info(
             "%s manifest: snapshot_id=%s | metadata_reference_date=%s | sha256=%s",
-            MANIFEST_LABELS[key],
+            spec.label,
             manifest.snapshot_id,
             manifest.metadata_reference_date,
             manifest_sha256,
@@ -158,10 +146,10 @@ def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, Mani
             f"metadata reference date {biosample_reference_date}"
         )
 
-    for key in ("sra", "genbank", "refseq"):
+    for key in BULK_REPORT_KEYS:
         if manifests[key].metadata_reference_date < biosample_reference_date:
             raise ValueError(
-                f"{MANIFEST_LABELS[key]} metadata reference date "
+                f"{SNAPSHOTS[key].label} metadata reference date "
                 f"{manifests[key].metadata_reference_date} predates BioSample "
                 f"metadata reference date {biosample_reference_date}"
             )
@@ -177,7 +165,7 @@ def build(
     manifest_paths: dict[str, Path],
     provenance_path: Path | None = None,
 ) -> None:
-    """Write the index (gzipped if .gz); manifest_paths is keyed by MANIFEST_LABELS."""
+    """Write the index (gzipped if .gz); manifest_paths is keyed by INDEX_MANIFEST_KEYS."""
     log.info("run date: %s", date.today().isoformat())
     log.info("id_lists dir:  %s", id_lists_dir)
     summary_path = id_lists_dir / "summary.tsv"
@@ -292,32 +280,3 @@ def build(
     log.info("wrote index -> %s (%d rows)", output_path, len(df))
     log.info("  sha256: %s", index_sha256)
     log.info("wrote provenance -> %s", provenance_path)
-
-
-def prepare(
-    *,
-    id_lists_dir: Path,
-    scope_inputs: ScopeInputs,
-    sequence_accessions_dir: Path,
-    output_path: Path,
-    manifest_paths: dict[str, Path],
-    provenance_path: Path | None = None,
-    log_dir: Path | None = None,
-) -> int:
-    """Run build with a log beside output_path and return the exit status."""
-    log_dir = log_dir or output_path.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_index.log"):
-        try:
-            build(
-                id_lists_dir=id_lists_dir,
-                scope_inputs=scope_inputs,
-                sequence_accessions_dir=sequence_accessions_dir,
-                output_path=output_path,
-                manifest_paths=manifest_paths,
-                provenance_path=provenance_path,
-            )
-        except (OSError, ValueError, EOFError, zlib.error) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0

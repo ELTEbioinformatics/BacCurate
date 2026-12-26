@@ -5,218 +5,217 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
-from baccurate.paths import (
-    DEFAULT_ANI_MANIFEST_PATH,
-    DEFAULT_ANI_REPORT_PATH,
-    DEFAULT_ANI_SPECIES_TABLE,
-    DEFAULT_ANI_THRESHOLDS_PATH,
-    DEFAULT_ATB_MANIFEST_PATH,
-    DEFAULT_ATB_METADATA,
-    DEFAULT_ATB_SNAPSHOT_PATH,
-    DEFAULT_BIOPROJECT_MANIFEST_PATH,
-    DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-    DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_DUMP_PATH,
-    DEFAULT_BIOSAMPLE_MANIFEST_PATH,
-    DEFAULT_BIOSAMPLE_SNAPSHOT_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH,
-    DEFAULT_INDEX_TSV,
-    DEFAULT_MERGED_DMP,
-    DEFAULT_NAMES_DMP,
-    DEFAULT_NODES_DMP,
-    DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH,
-    DEFAULT_SRA_MANIFEST_PATH,
-    DEFAULT_SRA_SNAPSHOT_PATH,
-    DEFAULT_TAXONOMY_MANIFEST_PATH,
-    ID_LISTS_DIR,
-    SEQUENCE_ACCESSIONS_DIR,
-    TAXA_YAML,
-)
+from baccurate import snapshots
 from baccurate.preparation import (
     ani,
     atb,
-    bioproject,
     biosample,
     biosample_index,
     sequence_accessions,
-    taxonomy,
 )
+from baccurate.preparation.record_snapshot import record_snapshot
 from baccurate.preparation.scope import ScopeInputs
+from baccurate.preparation.step import run_step
 from baccurate.provenance.biosample_index import provenance_path_for
-
-STEPS: tuple[str, ...] = (
-    "taxonomy",
-    "atb",
-    "ani",
-    "biosample",
-    "bioproject",
-    "accessions",
-    "index",
-)
+from baccurate.snapshots import SNAPSHOTS, PreparationPaths
 
 
 @dataclass(frozen=True, slots=True)
-class PreparationPaths:
-    """Snapshot, intermediate, output, and manifest paths for preparation."""
+class StepSpec:
+    """CLI metadata and behavioral flags for one preparation step."""
 
-    atb_snapshot: Path = DEFAULT_ATB_SNAPSHOT_PATH
-    atb_metadata: Path = DEFAULT_ATB_METADATA
-    atb_manifest: Path = DEFAULT_ATB_MANIFEST_PATH
-    ani_report: Path = DEFAULT_ANI_REPORT_PATH
-    ani_thresholds: Path = DEFAULT_ANI_THRESHOLDS_PATH
-    ani_species_table: Path = DEFAULT_ANI_SPECIES_TABLE
-    ani_manifest: Path = DEFAULT_ANI_MANIFEST_PATH
-    biosample_dump: Path = DEFAULT_BIOSAMPLE_DUMP_PATH
-    biosample_subset: Path = DEFAULT_BIOSAMPLE_SNAPSHOT_PATH
-    biosample_manifest: Path = DEFAULT_BIOSAMPLE_MANIFEST_PATH
-    biosample_dump_manifest: Path = DEFAULT_BIOSAMPLE_DUMP_MANIFEST_PATH
-    bioproject_snapshot: Path = DEFAULT_BIOPROJECT_SNAPSHOT_PATH
-    bioproject_manifest: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH
-    taxonomy_manifest: Path = DEFAULT_TAXONOMY_MANIFEST_PATH
-    nodes_dmp: Path = DEFAULT_NODES_DMP
-    names_dmp: Path = DEFAULT_NAMES_DMP
-    merged_dmp: Path = DEFAULT_MERGED_DMP
-    id_lists_dir: Path = ID_LISTS_DIR
-    sra_snapshot: Path = DEFAULT_SRA_SNAPSHOT_PATH
-    sra_manifest: Path = DEFAULT_SRA_MANIFEST_PATH
-    genbank_snapshot: Path = DEFAULT_GENBANK_ASSEMBLY_SNAPSHOT_PATH
-    genbank_manifest: Path = DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH
-    refseq_snapshot: Path = DEFAULT_REFSEQ_ASSEMBLY_SNAPSHOT_PATH
-    refseq_manifest: Path = DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH
-    sequence_accessions_dir: Path = SEQUENCE_ACCESSIONS_DIR
-    taxa_yaml: Path = TAXA_YAML
-    index_output: Path = DEFAULT_INDEX_TSV
-    index_provenance: Path | None = None
-    log_dir: Path | None = None
-
-    def bulk_report_snapshots(self) -> dict[str, Path]:
-        return {
-            "sra": self.sra_snapshot,
-            "genbank": self.genbank_snapshot,
-            "refseq": self.refseq_snapshot,
-        }
-
-    def bulk_report_manifests(self) -> dict[str, Path]:
-        return {
-            "sra": self.sra_manifest,
-            "genbank": self.genbank_manifest,
-            "refseq": self.refseq_manifest,
-        }
-
-    def index_manifests(self) -> dict[str, Path]:
-        return {
-            "biosample": self.biosample_manifest,
-            "biosample_dump": self.biosample_dump_manifest,
-            "taxonomy": self.taxonomy_manifest,
-            **self.bulk_report_manifests(),
-            "atb": self.atb_manifest,
-            "ani": self.ani_manifest,
-        }
-
-    def scope_inputs(self) -> ScopeInputs:
-        return ScopeInputs(
-            ani_path=self.ani_species_table,
-            atb_path=self.atb_metadata,
-            nodes_dmp=self.nodes_dmp,
-            merged_dmp=self.merged_dmp,
-            taxa_yaml_path=self.taxa_yaml,
-        )
+    name: str
+    help: str
+    description: str
+    retrieved_on_help: str | None = None
+    accepts_no_subset: bool = False
+    accepts_reports: bool = False
 
 
-DEFAULT_PATHS = PreparationPaths()
+STEP_SPECS: tuple[StepSpec, ...] = (
+    StepSpec(
+        name="taxonomy",
+        help="record the NCBI Taxonomy dump files in a snapshot manifest",
+        description=(
+            "Hash nodes.dmp, names.dmp, and merged.dmp from the NCBI Taxonomy dump and write "
+            "their multi-file snapshot manifest."
+        ),
+        retrieved_on_help=(
+            "YYYY-MM-DD; defaults to the latest UTC modification date across the .dmp files"
+        ),
+    ),
+    StepSpec(
+        name="atb",
+        help="build the ATB metadata table and its snapshot manifest",
+        description=(
+            "Normalize the AllTheBacteria species calls into the ATB metadata table and write "
+            "its snapshot manifest."
+        ),
+        retrieved_on_help="YYYY-MM-DD; defaults to the snapshot's UTC modification date",
+    ),
+    StepSpec(
+        name="ani",
+        help="build the ANI species table and its snapshot manifest",
+        description=(
+            "Build the accepted ANI species table from NCBI's ANI report and GenBank assembly "
+            "summary, and write the ANI snapshot manifest."
+        ),
+        retrieved_on_help=(
+            "YYYY-MM-DD; defaults to the latest UTC modification date across the ANI files"
+        ),
+    ),
+    StepSpec(
+        name="biosample",
+        help="split the BioSample dump into ID lists and a filtered subset",
+        description=(
+            "Write per-taxon-key ID lists and a filtered subset XML from the BioSample dump, and "
+            "write snapshot manifests for the dump and subset. The subset keeps records with a "
+            "BioSample taxon, a registered ANI species, or a registered AllTheBacteria species "
+            "call."
+        ),
+        retrieved_on_help="YYYY-MM-DD; defaults to the dump's UTC modification date",
+        accepts_no_subset=True,
+    ),
+    StepSpec(
+        name="bioproject",
+        help="record the NCBI BioProject XML snapshot in a snapshot manifest",
+        description="Hash the NCBI BioProject XML snapshot and write its snapshot manifest.",
+        retrieved_on_help="YYYY-MM-DD; defaults to the snapshot's UTC modification date",
+    ),
+    StepSpec(
+        name="accessions",
+        help="filter the SRA, GenBank, and RefSeq bulk reports to in-scope BioSamples",
+        description=(
+            "Write sequence-accession and BioProject intermediates and a snapshot manifest for "
+            "each selected bulk report, keeping BioSamples in an ID list or with a registered ANI "
+            "species or AllTheBacteria species call."
+        ),
+        accepts_reports=True,
+    ),
+    StepSpec(
+        name="index",
+        help="assemble the BioSample index",
+        description=(
+            "Join ID lists, ANI species, AllTheBacteria species calls, and sequence-accession "
+            "intermediates into one row per BioSample."
+        ),
+    ),
+)
+
+STEPS: tuple[str, ...] = tuple(spec.name for spec in STEP_SPECS)
 
 
 @dataclass(frozen=True, slots=True)
 class _Step:
     required_files: tuple[Path, ...]
     produced_paths: tuple[Path, ...]
-    run: Callable[[], int]
+    run: Callable[[], None]
 
 
-def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step]:
-    log_dir = paths.log_dir or paths.index_output.parent
+def _build_steps(
+    paths: PreparationPaths,
+    *,
+    no_subset: bool = False,
+    retrieved_on: date | None = None,
+    reports: Sequence[str] | None = None,
+) -> dict[str, _Step]:
+    nodes_dmp, names_dmp, merged_dmp = paths.snapshot_paths("taxonomy")
+    ani_report, ani_thresholds = paths.snapshot_paths("ani")
+    atb_snapshot = paths.snapshot_path("atb")
+    biosample_dump = paths.snapshot_path("biosample_dump")
+    biosample_subset = paths.snapshot_path("biosample")
+    bioproject_snapshot = paths.snapshot_path("bioproject")
+    genbank_snapshot = paths.snapshot_path("genbank")
+
+    taxonomy_manifest = paths.manifest_path("taxonomy")
+    atb_manifest = paths.manifest_path("atb")
+    ani_manifest = paths.manifest_path("ani")
+    biosample_manifest = paths.manifest_path("biosample")
+    biosample_dump_manifest = paths.manifest_path("biosample_dump")
+    bioproject_manifest = paths.manifest_path("bioproject")
+
+    scope_inputs = ScopeInputs(
+        ani_path=paths.ani_species_table,
+        atb_path=paths.atb_metadata,
+        nodes_dmp=nodes_dmp,
+        merged_dmp=merged_dmp,
+        taxa_yaml_path=paths.taxa_yaml,
+    )
     index_provenance = paths.index_provenance or provenance_path_for(paths.index_output)
     id_lists_summary = paths.id_lists_dir / "summary.tsv"
-    bulk_snapshots = paths.bulk_report_snapshots()
-    bulk_manifests = paths.bulk_report_manifests()
+    all_bulk_snapshots = paths.bulk_report_snapshots()
+    all_bulk_manifests = paths.bulk_report_manifests()
+    selected_reports = tuple(all_bulk_snapshots) if reports is None else tuple(reports)
+    bulk_snapshots = {key: all_bulk_snapshots[key] for key in selected_reports}
+    bulk_manifests = {key: all_bulk_manifests[key] for key in selected_reports}
     index_manifests = paths.index_manifests()
-    accession_outputs = tuple(
-        paths.sequence_accessions_dir / filename
-        for report in sequence_accessions.BULK_REPORTS.values()
-        for filename in (
-            (report.sequence_table[0], report.bioproject_table[0])
-            if report.bioproject_table
-            else (report.sequence_table[0],)
-        )
-    )
-    index_intermediates = tuple(
+    sequence_accession_intermediates = tuple(
         paths.sequence_accessions_dir / filename
         for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
     )
-    biosample_required = [paths.taxa_yaml, paths.biosample_dump, paths.nodes_dmp]
-    biosample_produced = [id_lists_summary, paths.biosample_dump_manifest]
+    biosample_required = [paths.taxa_yaml, biosample_dump, nodes_dmp]
+    biosample_produced = [id_lists_summary, biosample_dump_manifest]
     if not no_subset:
         biosample_required.extend((paths.atb_metadata, paths.ani_species_table))
-        biosample_produced.extend((paths.biosample_subset, paths.biosample_manifest))
+        biosample_produced.extend((biosample_subset, biosample_manifest))
 
     return {
         "taxonomy": _Step(
-            required_files=(paths.nodes_dmp, paths.names_dmp, paths.merged_dmp),
-            produced_paths=(paths.taxonomy_manifest,),
-            run=lambda: taxonomy.prepare(
-                nodes_dmp=paths.nodes_dmp,
-                names_dmp=paths.names_dmp,
-                merged_dmp=paths.merged_dmp,
-                manifest_path=paths.taxonomy_manifest,
-                log_dir=log_dir,
+            required_files=(nodes_dmp, names_dmp, merged_dmp),
+            produced_paths=(taxonomy_manifest,),
+            run=lambda: record_snapshot(
+                paths=(nodes_dmp, names_dmp, merged_dmp),
+                manifest_path=taxonomy_manifest,
+                spec=SNAPSHOTS["taxonomy"],
+                retrieved_on=retrieved_on,
             ),
         ),
         "atb": _Step(
-            required_files=(paths.atb_snapshot,),
-            produced_paths=(paths.atb_metadata, paths.atb_manifest),
-            run=lambda: atb.prepare(
-                input_path=paths.atb_snapshot,
+            required_files=(atb_snapshot,),
+            produced_paths=(paths.atb_metadata, atb_manifest),
+            run=lambda: atb.build(
+                input_path=atb_snapshot,
                 output_path=paths.atb_metadata,
-                manifest_path=paths.atb_manifest,
-                log_dir=log_dir,
+                manifest_path=atb_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "ani": _Step(
-            required_files=(paths.ani_report, paths.ani_thresholds, paths.genbank_snapshot),
-            produced_paths=(paths.ani_species_table, paths.ani_manifest),
-            run=lambda: ani.prepare(
-                report_path=paths.ani_report,
-                thresholds_path=paths.ani_thresholds,
-                assembly_summary_path=paths.genbank_snapshot,
+            required_files=(ani_report, ani_thresholds, genbank_snapshot),
+            produced_paths=(paths.ani_species_table, ani_manifest),
+            run=lambda: ani.build(
+                report_path=ani_report,
+                thresholds_path=ani_thresholds,
+                assembly_summary_path=genbank_snapshot,
                 output_path=paths.ani_species_table,
-                manifest_path=paths.ani_manifest,
-                log_dir=log_dir,
+                manifest_path=ani_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "biosample": _Step(
             required_files=tuple(biosample_required),
             produced_paths=tuple(biosample_produced),
-            run=lambda: biosample.prepare(
-                dump_path=paths.biosample_dump,
-                scope_inputs=paths.scope_inputs(),
+            run=lambda: biosample.build(
+                dump_path=biosample_dump,
+                scope_inputs=scope_inputs,
                 id_lists_dir=paths.id_lists_dir,
-                subset_path=None if no_subset else paths.biosample_subset,
-                manifest_path=paths.biosample_manifest,
-                dump_manifest_path=paths.biosample_dump_manifest,
-                log_dir=log_dir,
+                subset_path=None if no_subset else biosample_subset,
+                manifest_path=biosample_manifest,
+                dump_manifest_path=biosample_dump_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "bioproject": _Step(
-            required_files=(paths.bioproject_snapshot,),
-            produced_paths=(paths.bioproject_manifest,),
-            run=lambda: bioproject.prepare(
-                snapshot_path=paths.bioproject_snapshot,
-                manifest_path=paths.bioproject_manifest,
-                log_dir=log_dir,
+            required_files=(bioproject_snapshot,),
+            produced_paths=(bioproject_manifest,),
+            run=lambda: record_snapshot(
+                paths=(bioproject_snapshot,),
+                manifest_path=bioproject_manifest,
+                spec=SNAPSHOTS["bioproject"],
+                retrieved_on=retrieved_on,
             ),
         ),
         "accessions": _Step(
@@ -224,18 +223,17 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 paths.taxa_yaml,
                 paths.atb_metadata,
                 paths.ani_species_table,
-                paths.nodes_dmp,
+                nodes_dmp,
                 id_lists_summary,
                 *bulk_snapshots.values(),
             ),
-            produced_paths=(*bulk_manifests.values(), *accession_outputs),
-            run=lambda: sequence_accessions.prepare(
+            produced_paths=(*bulk_manifests.values(), *sequence_accession_intermediates),
+            run=lambda: sequence_accessions.build(
                 snapshot_paths=bulk_snapshots,
                 manifest_paths=bulk_manifests,
                 id_lists_dir=paths.id_lists_dir,
-                scope_inputs=paths.scope_inputs(),
+                scope_inputs=scope_inputs,
                 output_dir=paths.sequence_accessions_dir,
-                log_dir=log_dir,
             ),
         ),
         "index": _Step(
@@ -243,20 +241,19 @@ def _build_steps(paths: PreparationPaths, *, no_subset: bool) -> dict[str, _Step
                 paths.taxa_yaml,
                 paths.atb_metadata,
                 paths.ani_species_table,
-                paths.nodes_dmp,
+                nodes_dmp,
                 id_lists_summary,
                 *index_manifests.values(),
-                *index_intermediates,
+                *sequence_accession_intermediates,
             ),
             produced_paths=(paths.index_output, index_provenance),
-            run=lambda: biosample_index.prepare(
+            run=lambda: biosample_index.build(
                 id_lists_dir=paths.id_lists_dir,
-                scope_inputs=paths.scope_inputs(),
+                scope_inputs=scope_inputs,
                 sequence_accessions_dir=paths.sequence_accessions_dir,
                 output_path=paths.index_output,
                 manifest_paths=index_manifests,
                 provenance_path=index_provenance,
-                log_dir=log_dir,
             ),
         ),
     }
@@ -294,6 +291,27 @@ def _missing_prerequisites(
     return missing
 
 
+def prepare_step(
+    step_name: str,
+    *,
+    paths: PreparationPaths | None = None,
+    no_subset: bool = False,
+    retrieved_on: date | None = None,
+    reports: Sequence[str] | None = None,
+) -> int:
+    if step_name not in STEPS:
+        raise ValueError(f"unknown step {step_name!r}; expected one of {', '.join(STEPS)}")
+    active_paths = snapshots.DEFAULT_PREPARATION_PATHS if paths is None else paths
+    steps = _build_steps(
+        active_paths,
+        no_subset=no_subset,
+        retrieved_on=retrieved_on,
+        reports=reports,
+    )
+    log_dir = active_paths.log_dir or active_paths.index_output.parent
+    return run_step(log_dir / f"prepare_{step_name}.log", steps[step_name].run)
+
+
 def prepare_all(
     *,
     paths: PreparationPaths | None = None,
@@ -302,15 +320,16 @@ def prepare_all(
     no_subset: bool = False,
 ) -> int:
     selected_steps = resolve_steps(from_step, to_step)
-    active_paths = DEFAULT_PATHS if paths is None else paths
+    active_paths = snapshots.DEFAULT_PREPARATION_PATHS if paths is None else paths
     steps = _build_steps(active_paths, no_subset=no_subset)
     missing = _missing_prerequisites(selected_steps, steps)
     if missing:
         for step_name, path in missing:
             print(f"error: missing prerequisite for {step_name}: {path}", file=sys.stderr)
         return 1
+    log_dir = active_paths.log_dir or active_paths.index_output.parent
     for step_name in selected_steps:
-        exit_code = steps[step_name].run()
+        exit_code = run_step(log_dir / f"prepare_{step_name}.log", steps[step_name].run)
         if exit_code != 0:
             return exit_code
     return 0

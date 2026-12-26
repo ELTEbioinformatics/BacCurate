@@ -16,13 +16,8 @@ from instructor.core import InstructorRetryException
 from pydantic import BaseModel, ValidationError
 
 from baccurate.adapters.llm.client import LLMSettings
-from baccurate.extraction import (
-    SEQUENCE_ACCESSION_COLUMNS,
-    TAXON_COLUMNS,
-    SelectionConfig,
-    SelectionDecision,
-    SelectionEvent,
-)
+from baccurate.extraction.selection import SelectionConfig, SelectionDecision, SelectionEvent
+from baccurate.extraction.taxon_assignment import SEQUENCE_ACCESSION_COLUMNS, TAXON_COLUMNS
 from baccurate.run.dataset_builder import (
     DatasetBuilder,
     DatasetBuildRequest,

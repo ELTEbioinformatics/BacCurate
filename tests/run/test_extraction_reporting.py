@@ -8,12 +8,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from baccurate.extraction import (
-    ExtractionReport,
-    SelectionCounters,
-    TaxonMatch,
-    TaxonSource,
-)
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.taxon_assignment import TaxonSource
+from baccurate.extraction.taxonomy import TaxonMatch
+from baccurate.extraction.xml import SelectionCounters
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.report import (
     INDEX_SNAPSHOT_MANIFESTS,
@@ -85,7 +83,7 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
     assert "taxon_source_counts" not in pending["extraction"]
     run_report.record_performed_extraction(
         ExtractionReport(
-            prepared_input_paths=(
+            snapshot_paths=(
                 snapshots.biosample_snapshot_path,
                 snapshots.bioproject_snapshot_path,
             ),
@@ -117,7 +115,7 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
     extraction = document["extraction"]
     assert document["schema_version"] == 10
     assert extraction["mode"] == "performed"
-    assert extraction["prepared_input_paths"] == [
+    assert extraction["snapshot_paths"] == [
         str(snapshots.biosample_snapshot_path),
         str(snapshots.bioproject_snapshot_path),
     ]

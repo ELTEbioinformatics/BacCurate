@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+
+from baccurate.preparation.cli import main
+from baccurate.preparation.record_snapshot import record_snapshot
+from baccurate.provenance.snapshot_manifest import (
+    MultiFileSnapshotManifest,
+    SnapshotFile,
+    SnapshotManifest,
+)
+from baccurate.snapshots import SNAPSHOTS, PreparationPaths
+
+_BIOPROJECT_URL = SNAPSHOTS["bioproject"].url
+_TAXONOMY_URL = SNAPSHOTS["taxonomy"].url
+
+_BIOPROJECT_BYTES = b"<PackageSet />"
+_DMP_NAMES = ("nodes.dmp", "names.dmp", "merged.dmp")
+
+
+def _write_dmps(directory: Path) -> tuple[Path, ...]:
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = tuple(directory / name for name in _DMP_NAMES)
+    for path in paths:
+        path.write_bytes(path.name.encode())
+    return paths
+
+
+def test_record_snapshot_writes_single_file_manifest(tmp_path: Path) -> None:
+    snapshot_path = tmp_path / "raw" / "bioproject.xml.gz"
+    snapshot_path.parent.mkdir()
+    snapshot_path.write_bytes(_BIOPROJECT_BYTES)
+    manifest_path = tmp_path / "bioproject.yaml"
+
+    record_snapshot(
+        paths=(snapshot_path,),
+        manifest_path=manifest_path,
+        spec=replace(SNAPSHOTS["bioproject"], snapshot_as_of=date(2026, 7, 1)),
+        retrieved_on=date(2026, 7, 19),
+    )
+
+    sha256 = hashlib.sha256(_BIOPROJECT_BYTES).hexdigest()
+    assert SnapshotManifest.load(manifest_path) == SnapshotManifest(
+        snapshot_id="ncbi-bioproject-2026-07-19",
+        provider="NCBI BioProject",
+        url=_BIOPROJECT_URL,
+        retrieved_on=date(2026, 7, 19),
+        snapshot_as_of=date(2026, 7, 1),
+        file=SnapshotFile(name="bioproject.xml.gz", sha256=sha256),
+    )
+
+
+def test_record_snapshot_writes_multi_file_manifest_sorted_by_name(tmp_path: Path) -> None:
+    dmp_paths = _write_dmps(tmp_path / "taxonomy")
+    manifest_path = tmp_path / "taxonomy.yaml"
+
+    record_snapshot(
+        paths=dmp_paths,
+        manifest_path=manifest_path,
+        spec=SNAPSHOTS["taxonomy"],
+        retrieved_on=date(2026, 7, 9),
+    )
+
+    expected_files = tuple(
+        SnapshotFile(name=name, sha256=hashlib.sha256(name.encode()).hexdigest())
+        for name in ("merged.dmp", "names.dmp", "nodes.dmp")
+    )
+    assert MultiFileSnapshotManifest.load(manifest_path) == MultiFileSnapshotManifest(
+        snapshot_id="ncbi-taxonomy-2026-07-09",
+        provider="NCBI Taxonomy",
+        url=_TAXONOMY_URL,
+        retrieved_on=date(2026, 7, 9),
+        files=expected_files,
+    )
+
+
+def test_record_snapshot_defaults_retrieved_on_to_latest_utc_mtime(tmp_path: Path) -> None:
+    dmp_paths = _write_dmps(tmp_path / "taxonomy")
+    for path, modified in zip(
+        dmp_paths,
+        (
+            datetime(2026, 7, 8, 23, 30, tzinfo=UTC),
+            datetime(2026, 7, 9, 23, 30, tzinfo=UTC),
+            datetime(2026, 7, 1, tzinfo=UTC),
+        ),
+        strict=True,
+    ):
+        os.utime(path, (modified.timestamp(), modified.timestamp()))
+    manifest_path = tmp_path / "taxonomy.yaml"
+
+    record_snapshot(
+        paths=dmp_paths,
+        manifest_path=manifest_path,
+        spec=SNAPSHOTS["taxonomy"],
+    )
+
+    assert MultiFileSnapshotManifest.load(manifest_path).retrieved_on == date(2026, 7, 9)
+
+
+def test_record_snapshot_reports_all_missing_files_together(tmp_path: Path) -> None:
+    missing = (tmp_path / "nodes.dmp", tmp_path / "merged.dmp")
+    present = tmp_path / "names.dmp"
+    present.write_bytes(b"names.dmp")
+
+    with pytest.raises(
+        FileNotFoundError,
+        match=f"missing prerequisites: {missing[0]}, {missing[1]}".replace("\\", "\\\\"),
+    ):
+        record_snapshot(
+            paths=(missing[0], present, missing[1]),
+            manifest_path=tmp_path / "taxonomy.yaml",
+            spec=SNAPSHOTS["taxonomy"],
+        )
+
+    assert not (tmp_path / "taxonomy.yaml").exists()
+
+
+def test_record_snapshot_leaves_no_manifest_or_temp_file_when_writing_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot_path = tmp_path / "raw" / "bioproject.xml.gz"
+    snapshot_path.parent.mkdir()
+    snapshot_path.write_bytes(_BIOPROJECT_BYTES)
+
+    def fail_partway(self: SnapshotManifest, path: Path) -> None:
+        path.write_text("snapshot_id: partial\n", encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(SnapshotManifest, "write", fail_partway)
+
+    with pytest.raises(OSError, match="disk full"):
+        record_snapshot(
+            paths=(snapshot_path,),
+            manifest_path=tmp_path / "bioproject.yaml",
+            spec=SNAPSHOTS["bioproject"],
+            retrieved_on=date(2026, 7, 19),
+        )
+
+    assert [path.name for path in tmp_path.iterdir()] == ["raw"]
+
+
+def test_cli_bioproject_logs_under_raw_dir(
+    tmp_path: Path, root_args: Callable[[PreparationPaths], list[str]]
+) -> None:
+    paths = PreparationPaths(raw_dir=tmp_path / "raw", manifests_dir=tmp_path / "manifests")
+    snapshot_path = paths.snapshot_path("bioproject")
+    paths.raw_dir.mkdir()
+    snapshot_path.write_bytes(_BIOPROJECT_BYTES)
+
+    exit_code = main(["bioproject", *root_args(paths), "--retrieved-on", "2026-07-19"])
+
+    assert exit_code == 0
+    assert SnapshotManifest.load(paths.manifest_path("bioproject")).retrieved_on == date(
+        2026, 7, 19
+    )
+    log_text = (paths.raw_dir / "prepare_bioproject.log").read_text(encoding="utf-8")
+    for logged in (str(snapshot_path), hashlib.sha256(_BIOPROJECT_BYTES).hexdigest(), "2026-07-19"):
+        assert logged in log_text
+
+
+def test_cli_taxonomy_fails_without_writing_when_dmp_is_missing(
+    tmp_path: Path, root_args: Callable[[PreparationPaths], list[str]]
+) -> None:
+    paths = PreparationPaths(
+        raw_dir=tmp_path / "raw",
+        manifests_dir=tmp_path / "manifests",
+        taxonomy_dir=tmp_path / "taxonomy",
+    )
+    dmp_paths = _write_dmps(paths.taxonomy_dir)
+    dmp_paths[0].unlink()
+
+    exit_code = main(["taxonomy", *root_args(paths)])
+
+    assert exit_code == 1
+    assert not paths.manifest_path("taxonomy").exists()
+    assert str(dmp_paths[0]) in (paths.raw_dir / "prepare_taxonomy.log").read_text(encoding="utf-8")

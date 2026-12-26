@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from time import monotonic
 from typing import Any
@@ -66,14 +66,39 @@ class _MetricBucket:
     pending_successful_responses: int = 0
 
 
-class _LLMMetrics:
-    """Track attempts, retries, durations, token usage, and failures by target and model."""
+_trace_context: ContextVar[_TraceContext | None] = ContextVar("llm_trace_context", default=None)
+_observability_context: ContextVar[LLMObservability | None] = ContextVar(
+    "llm_observability",
+    default=None,
+)
 
-    def __init__(self, model_identifiers: Mapping[str, str | None]) -> None:
+
+class LLMObservability:
+    """Hold LLM metrics and trace state for one run."""
+
+    def __init__(
+        self,
+        model_identifiers: Mapping[str, str | None],
+        *,
+        trace_enabled: bool = False,
+    ) -> None:
         self._default_models = dict(model_identifiers)
         self._buckets: dict[tuple[str, str | None], _MetricBucket] = {
             (target, model): _MetricBucket() for target, model in model_identifiers.items()
         }
+        self._trace_enabled = trace_enabled
+        self._seen_system_prompts: set[str] = set()
+        self._token: Token[LLMObservability | None] | None = None
+
+    def start(self) -> None:
+        if self._token is not None:
+            raise RuntimeError("LLM observability is already active")
+        self._token = _observability_context.set(self)
+
+    def close(self) -> None:
+        if self._token is not None:
+            _observability_context.reset(self._token)
+            self._token = None
 
     def record_attempt(
         self,
@@ -116,31 +141,25 @@ class _LLMMetrics:
         bucket.pending_successful_responses = 0
         bucket.successes += 1
 
-    def record_failure(self, *, target: str, model: str, category: LLMFailureCategory) -> None:
-        """Record a failure that the transport counted as a successful call.
-
-        The HTTP request itself succeeded, but the result was unusable. Either the
-        model returned an invalid response, or the SDK gave up after its retries. Any
-        successful responses still pending on this (target, model) bucket are
-        reclassified under `category` (at least one, even if none are pending).
-        """
-        bucket = self._buckets.setdefault((target, model or None), _MetricBucket())
-        failure_count = max(1, bucket.pending_successful_responses)
-        bucket.pending_successful_responses = 0
-        bucket.failures[category] += failure_count
-
-    def record_pending_failures(
-        self, *, target: str, model: str, category: LLMFailureCategory
+    def record_failure(
+        self,
+        *,
+        target: str,
+        model: str,
+        category: LLMFailureCategory,
+        min_failures: int = 1,
     ) -> None:
-        """Charge any still-pending successful responses to a terminal failure.
+        """Record at least ``min_failures`` failures under ``category``.
 
-        When a call ultimately fails, the HTTP requests that came back 200 but
-        were rejected along the way are counted under `category`. Unlike
-        record_failure, this adds only the pending count, with no minimum of one.
+        Any pending 2xx responses are reclassified under ``category``. Pass
+        ``min_failures=0`` to charge only pending 2xx responses without adding a
+        failure when none are pending.
         """
         bucket = self._buckets.setdefault((target, model or None), _MetricBucket())
-        bucket.failures[category] += bucket.pending_successful_responses
+        failure_count = max(min_failures, bucket.pending_successful_responses)
         bucket.pending_successful_responses = 0
+        if failure_count:
+            bucket.failures[category] += failure_count
 
     def snapshot(self, cache_hits: Mapping[str, int] | None = None) -> dict[str, object]:
         """Return stable JSON values, adding build-statistics cache counts by target."""
@@ -169,63 +188,6 @@ class _LLMMetrics:
             "by_target_and_model": entries,
         }
 
-
-_trace_context: ContextVar[_TraceContext | None] = ContextVar("llm_trace_context", default=None)
-_observability_context: ContextVar[LLMObservability | None] = ContextVar(
-    "llm_observability",
-    default=None,
-)
-
-
-class LLMObservability:
-    """Hold the measurements and call context for one run."""
-
-    def __init__(
-        self,
-        model_identifiers: Mapping[str, str | None],
-        *,
-        trace_enabled: bool = False,
-    ) -> None:
-        self._metrics = _LLMMetrics(model_identifiers)
-        self._trace_enabled = trace_enabled
-        self._seen_system_prompts: set[str] = set()
-        self._token: Token[LLMObservability | None] | None = None
-
-    def start(self) -> None:
-        if self._token is not None:
-            raise RuntimeError("LLM observability is already active")
-        self._token = _observability_context.set(self)
-
-    def snapshot(self, cache_hits: Mapping[str, int] | None = None) -> dict[str, object]:
-        return self._metrics.snapshot(cache_hits)
-
-    def close(self) -> None:
-        if self._token is not None:
-            _observability_context.reset(self._token)
-            self._token = None
-
-    def _record_attempt(
-        self,
-        *,
-        target: str,
-        model: str,
-        attempt: int,
-        duration_seconds: float,
-        response: httpx.Response | None,
-        exception: Exception | None,
-    ) -> None:
-        self._metrics.record_attempt(
-            target=target,
-            model=model,
-            attempt=attempt,
-            duration_seconds=duration_seconds,
-            response=response,
-            exception=exception,
-        )
-
-    def _traces_calls(self) -> bool:
-        return self._trace_enabled
-
     def _claim_system_prompt(self, prompt_id: str) -> bool:
         is_new = prompt_id not in self._seen_system_prompts
         self._seen_system_prompts.add(prompt_id)
@@ -243,12 +205,12 @@ class LLMCall:
     def accepted(self) -> None:
         """Record that the caller accepted the model response."""
         if self._observability is not None:
-            self._observability._metrics.record_success(target=self.target, model=self.model)
+            self._observability.record_success(target=self.target, model=self.model)
 
     def failed(self, category: LLMFailureCategory) -> None:
         """Classify a semantic failure not visible from HTTP status alone."""
         if self._observability is not None:
-            self._observability._metrics.record_failure(
+            self._observability.record_failure(
                 target=self.target,
                 model=self.model,
                 category=category,
@@ -257,10 +219,11 @@ class LLMCall:
     def validation_retries_exhausted(self) -> None:
         """Classify successful responses rejected by model validation."""
         if self._observability is not None:
-            self._observability._metrics.record_pending_failures(
+            self._observability.record_failure(
                 target=self.target,
                 model=self.model,
                 category=LLMFailureCategory.INVALID_MODEL_RESPONSE,
+                min_failures=0,
             )
 
 
@@ -342,7 +305,7 @@ class ObservedLLMTransport(httpx.BaseTransport):
             response.read()
         except Exception as error:
             duration = monotonic() - started
-            observability._record_attempt(
+            observability.record_attempt(
                 target=context.target,
                 model=context.model,
                 attempt=context.attempt,
@@ -350,11 +313,11 @@ class ObservedLLMTransport(httpx.BaseTransport):
                 response=None,
                 exception=error,
             )
-            if observability._traces_calls():
+            if observability._trace_enabled:
                 self._log(request, context, observability, duration, exception=error)
             raise
         duration = monotonic() - started
-        observability._record_attempt(
+        observability.record_attempt(
             target=context.target,
             model=context.model,
             attempt=context.attempt,
@@ -362,7 +325,7 @@ class ObservedLLMTransport(httpx.BaseTransport):
             response=response,
             exception=None,
         )
-        if observability._traces_calls():
+        if observability._trace_enabled:
             self._log(request, context, observability, duration, response=response)
         return response
 
@@ -500,16 +463,13 @@ def _reported_usage(response: httpx.Response) -> dict[str, int] | None:
 
 
 def _merge_metric_bucket(total: _MetricBucket, bucket: _MetricBucket) -> None:
-    total.attempts += bucket.attempts
-    total.successes += bucket.successes
-    total.failures.update(bucket.failures)
-    total.retries += bucket.retries
-    total.duration_seconds += bucket.duration_seconds
-    total.reported_usage_calls += bucket.reported_usage_calls
-    total.unavailable_usage_calls += bucket.unavailable_usage_calls
-    total.prompt_tokens += bucket.prompt_tokens
-    total.completion_tokens += bucket.completion_tokens
-    total.total_tokens += bucket.total_tokens
+    for metric_field in fields(total):
+        current = getattr(total, metric_field.name)
+        added = getattr(bucket, metric_field.name)
+        if isinstance(current, Counter):
+            current.update(added)
+        elif isinstance(current, (int, float)):
+            setattr(total, metric_field.name, current + added)
 
 
 def _metric_document(bucket: _MetricBucket, *, cache_hits: int) -> dict[str, object]:

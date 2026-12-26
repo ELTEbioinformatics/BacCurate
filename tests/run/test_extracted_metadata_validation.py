@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from baccurate.extraction import COLUMNS, TAXON_COLUMNS
+from baccurate.extraction.tables import COLUMNS
+from baccurate.extraction.taxon_assignment import TAXON_COLUMNS
 from baccurate.provenance.extracted_metadata import ExtractedMetadataError
 from baccurate.run.dataset_builder import DatasetBuilder, DatasetBuildRequest
 from baccurate.targets import StandardizationTarget

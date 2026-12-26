@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import gzip
+import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from baccurate.preparation import ani, sequence_accessions
+from baccurate.preparation import ani, atb, sequence_accessions
 from baccurate.preparation.cli import main
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotManifest
+from baccurate.snapshots import PreparationPaths
 from baccurate.taxon_registry.registry import load_taxon_registry
+
+if TYPE_CHECKING:
+    from tests.conftest import StandardizationFixtureResources
 
 _SRA_COLUMNS = [
     "Accession",
@@ -137,67 +143,76 @@ def test_assembly_filter_takes_projects_only_when_asked(
 @pytest.fixture
 def inputs(
     tmp_path: Path,
+    standardization_fixture_resources: StandardizationFixtureResources,
     write_tsv: Callable[[Path, list[list[str]]], Path],
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
-) -> dict[str, Path]:
-    id_lists_dir = tmp_path / "id_lists"
-    id_lists_dir.mkdir()
+) -> PreparationPaths:
+    taxa_yaml = tmp_path / "taxa.yaml"
+    shutil.copyfile(standardization_fixture_resources.taxon_registry, taxa_yaml)
+    paths = PreparationPaths(
+        raw_dir=tmp_path / "raw",
+        manifests_dir=tmp_path / "manifests",
+        taxonomy_dir=tmp_path / "taxonomy",
+        taxa_yaml=taxa_yaml,
+    )
+    nodes_dmp, _, merged_dmp = paths.snapshot_paths("taxonomy")
     write_tsv(
-        id_lists_dir / "ecoli.tsv",
+        paths.id_lists_dir / "ecoli.tsv",
         [["accession", "taxid", "organism"], ["SAMN_NCBI", "562", "Escherichia coli"]],
     )
     write_tsv(
-        id_lists_dir / "summary.tsv",
-        [["taxon_key"], *([taxon_key] for taxon_key in load_taxon_registry().taxon_keys)],
+        paths.id_lists_dir / "abaumannii.tsv",
+        [["accession", "taxid", "organism"]],
     )
     write_tsv(
-        id_lists_dir / "not_in_summary.tsv",
+        paths.id_lists_dir / "summary.tsv",
+        [["taxon_key"], *([taxon_key] for taxon_key in load_taxon_registry(taxa_yaml).taxon_keys)],
+    )
+    write_tsv(
+        paths.id_lists_dir / "not_in_summary.tsv",
         [["accession", "taxid", "organism"], ["SAMN_ATB_UNREG", "1", "Other species"]],
     )
-    atb_path = tmp_path / "atb.tsv.gz"
-    atb_path.write_bytes(
-        gzip.compress(
-            b"accession\tatb_species\tatb_hq\n"
-            b"SAMN_ATB_REG\tEnterococcus_B faecium\tfalse\n"
-            b"SAMN_ATB_UNREG\tSalmonella enterica\ttrue\n"
-        )
+    write_tsv(
+        paths.atb_metadata,
+        [
+            list(atb.ATB_METADATA_COLUMNS),
+            ["SAMN_ATB_REG", "Acinetobacter baumannii", "false"],
+            ["SAMN_ATB_UNREG", "Salmonella enterica", "true"],
+        ],
     )
-    return {
-        "id_lists_dir": id_lists_dir,
-        "ani": write_tsv(
-            tmp_path / "ani.tsv.gz",
-            [
-                list(ani.ANI_SPECIES_COLUMNS),
-                ["SAMN_ANI_REG", "GCA_000000003.1", "562", "Escherichia coli", "98"],
-            ],
-        ),
-        "atb": atb_path,
-        "nodes_dmp": write_dmp(tmp_path / "nodes.dmp", [(1, 1), (562, 1)]),
-        "merged_dmp": write_dmp(tmp_path / "merged.dmp", []),
-        "sra": write_tsv(
-            tmp_path / "SRA_Accessions.tab",
-            [
-                _SRA_COLUMNS,
-                ["ERR1", "RUN", "live", "public", "1", "SAMN_NCBI", "-", "PRJEB1"],
-                ["ERX1", "EXPERIMENT", "live", "public", "-", "SAMN_NCBI", "-", "PRJEB0"],
-                ["ERR2", "RUN", "live", "public", "1", "SAMN_ATB_REG", "-", "PRJEB2"],
-                ["ERR3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
-            ],
-        ),
-        "genbank": write_tsv(
-            tmp_path / "assembly_summary_genbank.txt",
-            [
-                _ASSEMBLY_HEADER,
-                ["GCA_000000001.1", "latest", "SAMN_ATB_REG", "PRJNA1"],
-                ["GCA_000000002.1", "latest", "SAMN_ATB_UNREG", "PRJNA2"],
-                ["GCA_000000003.1", "latest", "SAMN_ANI_REG", "PRJNA3"],
-            ],
-        ),
-        "refseq": write_tsv(
-            tmp_path / "assembly_summary_refseq.txt",
-            [_ASSEMBLY_HEADER, ["GCF_000000001.1", "latest", "SAMN_NCBI", "PRJNA224116"]],
-        ),
-    }
+    write_tsv(
+        paths.ani_species_table,
+        [
+            list(ani.ANI_SPECIES_COLUMNS),
+            ["SAMN_ANI_REG", "GCA_000000003.1", "562", "Escherichia coli", "98"],
+        ],
+    )
+    write_dmp(nodes_dmp, [(1, 1), (562, 1)])
+    write_dmp(merged_dmp, [])
+    write_tsv(
+        paths.snapshot_path("sra"),
+        [
+            _SRA_COLUMNS,
+            ["ERR1", "RUN", "live", "public", "1", "SAMN_NCBI", "-", "PRJEB1"],
+            ["ERX1", "EXPERIMENT", "live", "public", "-", "SAMN_NCBI", "-", "PRJEB0"],
+            ["ERR2", "RUN", "live", "public", "1", "SAMN_ATB_REG", "-", "PRJEB2"],
+            ["ERR3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
+        ],
+    )
+    write_tsv(
+        paths.snapshot_path("genbank"),
+        [
+            _ASSEMBLY_HEADER,
+            ["GCA_000000001.1", "latest", "SAMN_ATB_REG", "PRJNA1"],
+            ["GCA_000000002.1", "latest", "SAMN_ATB_UNREG", "PRJNA2"],
+            ["GCA_000000003.1", "latest", "SAMN_ANI_REG", "PRJNA3"],
+        ],
+    )
+    write_tsv(
+        paths.snapshot_path("refseq"),
+        [_ASSEMBLY_HEADER, ["GCF_000000001.1", "latest", "SAMN_NCBI", "PRJNA224116"]],
+    )
+    return paths
 
 
 def _output_names(keys: list[str]) -> list[str]:
@@ -210,36 +225,12 @@ def _output_names(keys: list[str]) -> list[str]:
     return sorted(names)
 
 
-def _cli_args(inputs: dict[str, Path], out: Path) -> list[str]:
-    args = [
-        "accessions",
-        "--id-lists-dir",
-        str(inputs["id_lists_dir"]),
-        "--ani",
-        str(inputs["ani"]),
-        "--atb",
-        str(inputs["atb"]),
-        "--nodes-dmp",
-        str(inputs["nodes_dmp"]),
-        "--merged-dmp",
-        str(inputs["merged_dmp"]),
-        "--output-dir",
-        str(out / "sequence_accessions"),
-    ]
-    for key in sequence_accessions.BULK_REPORTS:
-        args += [f"--{key}-snapshot", str(inputs[key])]
-        args += [f"--{key}-manifest-path", str(out / "manifests" / f"{key}.yaml")]
-    return args
-
-
 def test_cli_filters_every_report_by_id_lists_and_registered_genome_results(
-    tmp_path: Path, inputs: dict[str, Path]
+    inputs: PreparationPaths, root_args: Callable[[PreparationPaths], list[str]]
 ) -> None:
-    out = tmp_path / "out"
+    assert main(["accessions", *root_args(inputs)]) == 0
 
-    assert main(_cli_args(inputs, out)) == 0
-
-    output_dir = out / "sequence_accessions"
+    output_dir = inputs.sequence_accessions_dir
     assert sorted(path.name for path in output_dir.iterdir()) == _output_names(
         list(sequence_accessions.BULK_REPORTS)
     )
@@ -257,56 +248,58 @@ def test_cli_filters_every_report_by_id_lists_and_registered_genome_results(
         "accession\trefseq_assembly_accessions\nSAMN_NCBI\tGCF_000000001.1\n"
     )
     for key in sequence_accessions.BULK_REPORTS:
-        manifest = SnapshotManifest.load(out / "manifests" / f"{key}.yaml")
-        assert manifest.file.name == inputs[key].name
-        assert manifest.file.sha256 == sha256_file(inputs[key])
-    assert (out / "prepare_accessions.log").is_file()
+        manifest = SnapshotManifest.load(inputs.manifest_path(key))
+        assert manifest.file.name == inputs.snapshot_path(key).name
+        assert manifest.file.sha256 == sha256_file(inputs.snapshot_path(key))
+    assert (inputs.raw_dir / "prepare_accessions.log").is_file()
 
 
 def test_cli_rejects_id_lists_written_for_another_registry(
-    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path], inputs: dict[str, Path]
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    inputs: PreparationPaths,
+    root_args: Callable[[PreparationPaths], list[str]],
 ) -> None:
-    write_tsv(inputs["id_lists_dir"] / "summary.tsv", [["taxon_key"], ["ecoli"]])
-    out = tmp_path / "out"
+    write_tsv(inputs.id_lists_dir / "summary.tsv", [["taxon_key"], ["ecoli"]])
 
-    assert main(_cli_args(inputs, out)) == 1
+    assert main(["accessions", *root_args(inputs)]) == 1
 
-    assert "do not match the taxon registry" in (out / "prepare_accessions.log").read_text(
-        encoding="utf-8"
-    )
-    assert not (out / "sequence_accessions").exists()
+    assert "do not match the taxon registry" in (
+        inputs.raw_dir / "prepare_accessions.log"
+    ).read_text(encoding="utf-8")
+    assert not inputs.sequence_accessions_dir.exists()
 
 
 def test_cli_reads_and_writes_only_the_selected_reports(
-    tmp_path: Path, inputs: dict[str, Path]
+    inputs: PreparationPaths, root_args: Callable[[PreparationPaths], list[str]]
 ) -> None:
-    out = tmp_path / "out"
-    inputs["genbank"].unlink()
+    inputs.snapshot_path("genbank").unlink()
 
-    assert main([*_cli_args(inputs, out), "--reports", "sra", "refseq"]) == 0
+    assert main(["accessions", *root_args(inputs), "--reports", "sra", "refseq"]) == 0
 
-    assert sorted(path.name for path in (out / "sequence_accessions").iterdir()) == _output_names(
+    assert sorted(path.name for path in inputs.sequence_accessions_dir.iterdir()) == _output_names(
         ["sra", "refseq"]
     )
-    assert sorted(path.name for path in (out / "manifests").iterdir()) == [
-        "refseq.yaml",
-        "sra.yaml",
+    assert sorted(path.name for path in inputs.manifests_dir.iterdir()) == [
+        inputs.manifest_path("refseq").name,
+        inputs.manifest_path("sra").name,
     ]
 
 
 def test_cli_keeps_the_previous_outputs_of_a_report_that_fails(
-    tmp_path: Path, write_tsv: Callable[[Path, list[list[str]]], Path], inputs: dict[str, Path]
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+    inputs: PreparationPaths,
+    root_args: Callable[[PreparationPaths], list[str]],
 ) -> None:
-    out = tmp_path / "out"
-    assert main(_cli_args(inputs, out)) == 0
+    assert main(["accessions", *root_args(inputs)]) == 0
     genbank_outputs = [
-        *(out / "sequence_accessions" / name for name in _output_names(["genbank"])),
-        out / "manifests" / "genbank.yaml",
+        *(inputs.sequence_accessions_dir / name for name in _output_names(["genbank"])),
+        inputs.manifest_path("genbank"),
     ]
     previous = [path.read_bytes() for path in genbank_outputs]
-    write_tsv(inputs["genbank"], [["# no header row"]])
+    write_tsv(inputs.snapshot_path("genbank"), [["# no header row"]])
 
-    assert main([*_cli_args(inputs, out), "--reports", "genbank"]) == 1
+    assert main(["accessions", *root_args(inputs), "--reports", "genbank"]) == 1
 
     assert [path.read_bytes() for path in genbank_outputs] == previous
-    assert not any(path.name.endswith(".tmp") for path in out.rglob("*"))
+    assert not any(path.name.endswith(".tmp") for path in inputs.raw_dir.rglob("*"))
+    assert not any(path.name.endswith(".tmp") for path in inputs.manifests_dir.rglob("*"))

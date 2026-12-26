@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import csv
 import logging
-import zlib
-from collections.abc import Collection, Iterator
-from datetime import UTC, date, datetime
+from collections.abc import Collection
+from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
-from baccurate.adapters.compressed_io import open_deterministic_gzip_text, open_text
-from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.staging import staged_outputs
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
+from baccurate.adapters.staging import staged_outputs
+from baccurate.adapters.tsv import iter_tsv_rows
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import (
     NA,
@@ -24,8 +24,7 @@ from baccurate.taxon_registry.species_label_matching import (
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SNAPSHOT_ID = "allthebacteria-species-calls-2025-05"
-DEFAULT_URL = "https://osf.io/download/699f15825f818865268accd2/"
+DEFAULT_SNAPSHOT_ID = f"{SNAPSHOTS['atb'].snapshot_id_prefix}-2025-05"
 SPECIES_CALLS_COLUMNS = ("sample_accession", "sylph_species", "HQ")
 ATB_METADATA_COLUMNS = ("accession", "atb_species", "atb_hq")
 ATB_HQ_BY_FLAG = {"T": "true", "F": "false"}
@@ -37,45 +36,15 @@ class AtbEntry(NamedTuple):
     atb_hq: str
 
 
-def _normalized_species(species: str) -> str:
-    return NA if species == "unknown" else species
-
-
-def _read_accession_rows(
-    path: Path,
-    columns: tuple[str, str, str],
-    *,
-    seen_accessions: Collection[str] | None = None,
-) -> Iterator[tuple[int, str, str, str]]:
-    """Yield (line_num, accession, second_value, third_value) keyed by columns[0]."""
-    with open_text(path, newline="") as stream:
-        reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
-        header = next(reader, None) or []
-        missing_columns = [column for column in columns if column not in header]
-        if missing_columns:
-            raise ValueError(f"{path}: missing required columns {missing_columns}")
-        column_count = len(header)
-        accession_column = columns[0]
-        accession_index, second_index, third_index = (header.index(column) for column in columns)
-        local_seen: set[str] | None = None
-        if seen_accessions is None:
-            local_seen = set()
-            seen_accessions = local_seen
-        for row in reader:
-            if len(row) != column_count:
-                raise ValueError(
-                    f"{path}:{reader.line_num}: expected {column_count} columns, got {len(row)}"
-                )
-            accession = row[accession_index].strip()
-            if not accession:
-                raise ValueError(f"{path}:{reader.line_num}: blank {accession_column}")
-            if accession in seen_accessions:
-                raise ValueError(
-                    f"{path}:{reader.line_num}: duplicate {accession_column} {accession}"
-                )
-            if local_seen is not None:
-                local_seen.add(accession)
-            yield reader.line_num, accession, row[second_index], row[third_index]
+def _validated_accession(
+    value: str, seen_accessions: Collection[str], column: str, location: str
+) -> str:
+    accession = value.strip()
+    if not accession:
+        raise ValueError(f"{location}: blank {column}")
+    if accession in seen_accessions:
+        raise ValueError(f"{location}: duplicate {column} {accession}")
+    return accession
 
 
 def _normalize_species_calls(path: Path) -> tuple[dict[str, str], int, int, int]:
@@ -83,19 +52,22 @@ def _normalize_species_calls(path: Path) -> tuple[dict[str, str], int, int, int]
     unknown_rows = 0
     rows_with_species = 0
     hq_rows = 0
-    for line_num, accession, raw_species, flag in _read_accession_rows(
-        path, SPECIES_CALLS_COLUMNS, seen_accessions=rows_by_accession
-    ):
-        if not raw_species.strip():
-            raise ValueError(f"{path}:{line_num}: empty sylph_species")
+    for location, (accession, sylph_species, flag) in iter_tsv_rows(path, SPECIES_CALLS_COLUMNS):
+        accession = _validated_accession(
+            accession, rows_by_accession, SPECIES_CALLS_COLUMNS[0], location
+        )
+        if not sylph_species.strip():
+            raise ValueError(f"{location}: empty sylph_species")
         hq = ATB_HQ_BY_FLAG.get(flag)
         if hq is None:
-            raise ValueError(f"{path}:{line_num}: HQ must be T or F, got {flag!r}")
-        atb_species = _normalized_species(raw_species)
-        if atb_species != raw_species:
+            raise ValueError(f"{location}: HQ must be T or F, got {flag!r}")
+        if sylph_species == "unknown":
+            atb_species = NA
             unknown_rows += 1
-        elif atb_species != NA:
-            rows_with_species += 1
+        else:
+            atb_species = sylph_species
+            if atb_species != NA:
+                rows_with_species += 1
         if hq == "true":
             hq_rows += 1
         rows_by_accession[accession] = f"{accession}\t{atb_species}\t{hq}\n"
@@ -113,13 +85,18 @@ def build(
     input_path: Path,
     output_path: Path,
     manifest_path: Path,
-    retrieved_on: date,
+    retrieved_on: date | None = None,
     snapshot_id: str = DEFAULT_SNAPSHOT_ID,
-    url: str = DEFAULT_URL,
+    url: str | None = SNAPSHOTS["atb"].url,
 ) -> None:
-    """Write the ATB metadata table and snapshot manifest, or neither."""
+    """Write the ATB metadata table and snapshot manifest, or neither.
+
+    Defaults retrieved_on to the UTC date of the input's modification time.
+    """
     if output_path.suffix != ".gz":
         raise ValueError(f"{output_path}: output path must end with .gz")
+    require_files(input_path)
+    retrieved_on = retrieved_on or latest_mtime_date(input_path)
     input_sha256 = sha256_file(input_path)
     log.info("input: %s | sha256: %s", input_path, input_sha256)
     log.info("retrieved_on: %s", retrieved_on)
@@ -135,76 +112,41 @@ def build(
         staged_output_path = stage(output_path)
         _write_table(staged_output_path, rows_by_accession)
         output_sha256 = sha256_file(staged_output_path)
+        spec = SNAPSHOTS["atb"]
         SnapshotManifest(
             snapshot_id=snapshot_id,
-            provider="AllTheBacteria",
+            provider=spec.provider,
             url=url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             file=SnapshotFile(name=input_path.name, sha256=input_sha256),
         ).write(stage(manifest_path))
     log.info("output: %s | sha256: %s", output_path, output_sha256)
     log.info("manifest: %s", manifest_path)
 
 
-def prepare(
-    *,
-    input_path: Path,
-    output_path: Path,
-    manifest_path: Path,
-    log_dir: Path | None = None,
-    retrieved_on: date | None = None,
-    snapshot_id: str = DEFAULT_SNAPSHOT_ID,
-    url: str = DEFAULT_URL,
-) -> int:
-    """Run build with a log next to the output and return the exit status.
-
-    retrieved_on defaults to the UTC date of the input's modification time.
-    """
-    log_dir = log_dir or output_path.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_atb.log"):
-        try:
-            build(
-                input_path=input_path,
-                output_path=output_path,
-                manifest_path=manifest_path,
-                retrieved_on=retrieved_on
-                or datetime.fromtimestamp(input_path.stat().st_mtime, UTC).date(),
-                snapshot_id=snapshot_id,
-                url=url,
-            )
-        except (OSError, ValueError, EOFError, zlib.error) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0
-
-
 def load_atb_index_data(
     atb_path: Path,
     taxon_registry: TaxonRegistry,
-    extra_accessions: Collection[str],
+    extra_accessions: set[str],
 ) -> tuple[set[str], dict[str, AtbEntry]]:
     """Return registered ATB accessions, plus metadata for both those and extra_accessions."""
     genus_map, species_map = build_taxon_key_maps(taxon_registry)
     taxon_key_of: dict[str, str] = {}
-    extra_set = (
-        extra_accessions
-        if isinstance(extra_accessions, (set, frozenset))
-        else set(extra_accessions)
-    )
+    seen_accessions: set[str] = set()
     registered_accessions: set[str] = set()
     metadata_by_accession: dict[str, AtbEntry] = {}
 
-    for line_num, accession, raw_species, hq in _read_accession_rows(
-        atb_path, ATB_METADATA_COLUMNS
-    ):
+    for location, (accession, atb_species, hq) in iter_tsv_rows(atb_path, ATB_METADATA_COLUMNS):
+        accession = _validated_accession(
+            accession, seen_accessions, ATB_METADATA_COLUMNS[0], location
+        )
+        seen_accessions.add(accession)
         if hq not in VALID_ATB_HQ:
-            raise ValueError(f"{atb_path}:{line_num}: atb_hq must be 'true' or 'false', got {hq!r}")
-        raw_species = raw_species.strip()
-        if not raw_species:
-            raise ValueError(f"{atb_path}:{line_num}: empty atb_species")
-        atb_species = _normalized_species(raw_species)
+            raise ValueError(f"{location}: atb_hq must be 'true' or 'false', got {hq!r}")
+        atb_species = atb_species.strip()
+        if not atb_species:
+            raise ValueError(f"{location}: empty atb_species")
         taxon_key = taxon_key_of.get(atb_species)
         if taxon_key is None:
             taxon_key = atb_species_to_taxon_key(atb_species, genus_map, species_map)
@@ -213,7 +155,7 @@ def load_atb_index_data(
         is_registered = taxon_key != NA
         if is_registered:
             registered_accessions.add(accession)
-        if is_registered or accession in extra_set:
+        if is_registered or accession in extra_accessions:
             metadata_by_accession[accession] = AtbEntry(atb_species, hq)
 
     return registered_accessions, metadata_by_accession

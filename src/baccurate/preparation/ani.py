@@ -5,24 +5,23 @@ from __future__ import annotations
 import csv
 import logging
 import math
-from collections.abc import Iterator, Mapping
-from datetime import UTC, date, datetime
+from collections.abc import Mapping
+from datetime import date
 from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
 from typing import NamedTuple
 
-from baccurate.adapters.compressed_io import open_deterministic_gzip_text, open_text
-from baccurate.adapters.script_logging import script_logging
-from baccurate.preparation.prerequisites import require_files
-from baccurate.preparation.staging import staged_outputs
+from baccurate.adapters.compressed_io import open_deterministic_gzip_text
+from baccurate.adapters.staging import staged_outputs
+from baccurate.adapters.tsv import iter_tsv_rows
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotFile
+from baccurate.snapshots import SNAPSHOTS
 
 log = logging.getLogger(__name__)
 
-DEFAULT_URL = "https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/"
-DEFAULT_SNAPSHOT_ID_PREFIX = "ncbi-ani"
 DEFAULT_ANI_THRESHOLD = 96.0
 MIN_QUERY_COVERAGE = 50.0
 MISSING_REPORT_VALUES = frozenset({"", "-", "na"})
@@ -51,28 +50,6 @@ class AniSpecies(NamedTuple):
     taxid: int
 
 
-def _read_rows(path: Path, columns: tuple[str, ...]) -> Iterator[tuple[str, list[str]]]:
-    with open_text(path, newline="\n") as stream:
-        header: list[str] | None = None
-        for line_num, line in enumerate(stream, start=1):
-            location = f"{path}:{line_num}"
-            fields = line.rstrip("\r\n").split("\t")
-            if header is None:
-                if line.startswith("##"):
-                    continue
-                header = [fields[0].lstrip("# "), *fields[1:]]
-                missing_columns = [column for column in columns if column not in header]
-                if missing_columns:
-                    raise ValueError(f"{location}: missing required columns {missing_columns}")
-                indexes = [header.index(column) for column in columns]
-                continue
-            if len(fields) != len(header):
-                raise ValueError(f"{location}: expected {len(header)} columns, got {len(fields)}")
-            yield location, [fields[index] for index in indexes]
-        if header is None:
-            raise ValueError(f"{path}:1: missing header row")
-
-
 def _parse_percent(value: str, location: str) -> float:
     try:
         percent = float(value)
@@ -86,11 +63,11 @@ def _parse_percent(value: str, location: str) -> float:
 def _read_accepted_matches(report_path: Path, thresholds_path: Path) -> dict[str, _Match]:
     thresholds = {
         taxid: _parse_percent(threshold, location)
-        for location, (taxid, threshold) in _read_rows(thresholds_path, THRESHOLD_COLUMNS)
+        for location, (taxid, threshold) in iter_tsv_rows(thresholds_path, THRESHOLD_COLUMNS)
     }
     matches: dict[str, _Match] = {}
     report_rows = contaminated = low_query_coverage = 0
-    for location, row in _read_rows(report_path, REPORT_COLUMNS):
+    for location, row in iter_tsv_rows(report_path, REPORT_COLUMNS):
         assembly, exclusions, taxid, name, ani, query_coverage, status = row
         report_rows += 1
         if ani == "na" or status == "low-coverage":
@@ -129,7 +106,7 @@ def _join_biosamples(
     unversioned_matches = {_without_version(assembly) for assembly in matches}
     biosample_by_assembly: dict[str, str] = {}
     biosample_by_unversioned: dict[str, str] = {}
-    for _, (assembly, biosample) in _read_rows(assembly_summary_path, ASSEMBLY_SUMMARY_COLUMNS):
+    for _, (assembly, biosample) in iter_tsv_rows(assembly_summary_path, ASSEMBLY_SUMMARY_COLUMNS):
         if assembly in matches:
             biosample_by_assembly[assembly] = biosample
         unversioned = _without_version(assembly)
@@ -168,11 +145,16 @@ def build(
     assembly_summary_path: Path,
     output_path: Path,
     manifest_path: Path,
-    retrieved_on: date,
+    retrieved_on: date | None = None,
 ) -> None:
-    """Write the ANI species table and snapshot manifest, or neither."""
+    """Write the ANI species table and snapshot manifest, or neither.
+
+    Defaults retrieved_on to the latest UTC modification date of the ANI files.
+    """
     if output_path.suffix != ".gz":
         raise ValueError(f"{output_path}: output path must end with .gz")
+    require_files(report_path, thresholds_path, assembly_summary_path)
+    retrieved_on = retrieved_on or latest_mtime_date(report_path, thresholds_path)
     sha256_by_path = {
         path: sha256_file(path) for path in (report_path, thresholds_path, assembly_summary_path)
     }
@@ -197,12 +179,13 @@ def build(
             writer.writerow(ANI_SPECIES_COLUMNS)
             writer.writerows(rows)
         output_sha256 = sha256_file(staged_output_path)
+        spec = SNAPSHOTS["ani"]
         MultiFileSnapshotManifest(
-            snapshot_id=f"{DEFAULT_SNAPSHOT_ID_PREFIX}-{retrieved_on.isoformat()}",
-            provider="NCBI Assembly",
-            url=DEFAULT_URL,
+            snapshot_id=f"{spec.snapshot_id_prefix}-{retrieved_on.isoformat()}",
+            provider=spec.provider,
+            url=spec.url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             files=tuple(
                 SnapshotFile(name=path.name, sha256=sha256_by_path[path])
                 for path in (report_path, thresholds_path)
@@ -210,40 +193,6 @@ def build(
         ).write(stage(manifest_path))
     log.info("output: %s | sha256: %s", output_path, output_sha256)
     log.info("manifest: %s", manifest_path)
-
-
-def prepare(
-    *,
-    report_path: Path,
-    thresholds_path: Path,
-    assembly_summary_path: Path,
-    output_path: Path,
-    manifest_path: Path,
-    log_dir: Path | None = None,
-    retrieved_on: date | None = None,
-) -> int:
-    """Run build with file logging. Defaults retrieved_on to the latest ANI file mtime (UTC)."""
-    log_dir = log_dir or output_path.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_ani.log"):
-        try:
-            require_files(report_path, thresholds_path, assembly_summary_path)
-            build(
-                report_path=report_path,
-                thresholds_path=thresholds_path,
-                assembly_summary_path=assembly_summary_path,
-                output_path=output_path,
-                manifest_path=manifest_path,
-                retrieved_on=retrieved_on
-                or max(
-                    datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
-                    for path in (report_path, thresholds_path)
-                ),
-            )
-        except (OSError, ValueError) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0
 
 
 def load_ani_species(
@@ -257,7 +206,7 @@ def load_ani_species(
     interned_species: dict[AniSpecies, AniSpecies] = {}
     disagreeing = 0
     previous = ""
-    rows = _read_rows(path, ("accession", "species_taxid", "ani_species", "ani"))
+    rows = iter_tsv_rows(path, ("accession", "species_taxid", "ani_species", "ani"))
     for accession, assemblies in groupby(rows, key=lambda row: row[1][0]):
         if accession <= previous:
             raise ValueError(f"{path}: accession {accession!r} is blank or out of order")

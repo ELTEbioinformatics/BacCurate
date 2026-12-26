@@ -15,24 +15,18 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
+from baccurate import snapshots
 from baccurate.adapters.llm.diagnostics import LLMObservability
-from baccurate.extraction import (
+from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.taxon_assignment import (
     TAXON_COLUMNS,
-    ExtractionReport,
-    TaxonMatch,
     TaxonSource,
     require_columns,
     validate_taxon_values,
 )
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.paths import (
-    DEFAULT_ANI_MANIFEST_PATH,
-    DEFAULT_ATB_MANIFEST_PATH,
-    DEFAULT_BIOPROJECT_MANIFEST_PATH,
     DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-    DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH,
-    DEFAULT_SRA_MANIFEST_PATH,
-    DEFAULT_TAXONOMY_MANIFEST_PATH,
     REPO_ROOT,
 )
 from baccurate.provenance.extracted_metadata import (
@@ -43,6 +37,7 @@ from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import MultiFileSnapshotManifest, SnapshotManifest
 from baccurate.run.outputs import RunOutputs
 from baccurate.run.statistics import DatasetBuildProgress, DatasetBuildStatistics
+from baccurate.snapshots import RUN_REPORT_INDEX_SNAPSHOTS
 from baccurate.standardization.isolation_source_config import (
     IsolationSourceProvenance,
 )
@@ -53,12 +48,12 @@ from baccurate.taxon_registry.registry import TaxonRegistry
 INDEX_SNAPSHOT_MANIFESTS: Mapping[
     str, tuple[type[SnapshotManifest] | type[MultiFileSnapshotManifest], Path]
 ] = {
-    "sra": (SnapshotManifest, DEFAULT_SRA_MANIFEST_PATH),
-    "genbank_assembly": (SnapshotManifest, DEFAULT_GENBANK_ASSEMBLY_MANIFEST_PATH),
-    "refseq_assembly": (SnapshotManifest, DEFAULT_REFSEQ_ASSEMBLY_MANIFEST_PATH),
-    "ani": (MultiFileSnapshotManifest, DEFAULT_ANI_MANIFEST_PATH),
-    "atb": (SnapshotManifest, DEFAULT_ATB_MANIFEST_PATH),
-    "taxonomy": (MultiFileSnapshotManifest, DEFAULT_TAXONOMY_MANIFEST_PATH),
+    spec.run_report_key: (
+        MultiFileSnapshotManifest if spec.is_multi_file else SnapshotManifest,
+        spec.manifest_path(),
+    )
+    for spec in RUN_REPORT_INDEX_SNAPSHOTS
+    if spec.run_report_key is not None
 }
 
 
@@ -205,7 +200,7 @@ class RunReport:
         )
         self._document["extraction"] = _extraction_document(
             mode="performed",
-            prepared_input_paths=report.prepared_input_paths,
+            snapshot_paths=report.snapshot_paths,
             extracted_metadata_path=report.extracted_metadata_path,
             elapsed_seconds=elapsed_seconds,
             extracted_record_count=report.extracted_record_count,
@@ -235,15 +230,17 @@ class RunReport:
         extracted_metadata_path: Path,
         biosample_manifest_path: Path,
         bioproject_input_path: Path = DEFAULT_BIOPROJECT_SNAPSHOT_PATH,
-        bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        bioproject_manifest_path: Path | None = None,
     ) -> None:
         """Record what is known before extraction starts."""
         biosample_manifest = SnapshotManifest.load(biosample_manifest_path)
-        bioproject_manifest = SnapshotManifest.load(bioproject_manifest_path)
+        bioproject_manifest = SnapshotManifest.load(
+            bioproject_manifest_path or snapshots.manifest_path("bioproject")
+        )
         self._record_provenance(biosample_manifest, bioproject_manifest)
         self._document["extraction"] = _extraction_document(
             mode="performed",
-            prepared_input_paths=(biosample_input_path, bioproject_input_path),
+            snapshot_paths=(biosample_input_path, bioproject_input_path),
             extracted_metadata_path=extracted_metadata_path,
             extracted_metadata_provenance_path=provenance_path_for(extracted_metadata_path),
         )
@@ -256,13 +253,13 @@ class RunReport:
         extracted_metadata_path: Path,
         taxon_registry: TaxonRegistry,
         biosample_manifest_path: Path,
-        bioproject_manifest_path: Path = DEFAULT_BIOPROJECT_MANIFEST_PATH,
+        bioproject_manifest_path: Path | None = None,
     ) -> None:
         """Record what can be verified about a reused extracted TSV."""
         snapshot_pair = validate_extracted_metadata(
             extracted_metadata_path,
             biosample_manifest_path,
-            bioproject_manifest_path,
+            bioproject_manifest_path or snapshots.manifest_path("bioproject"),
         )
         taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
         with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
@@ -445,7 +442,7 @@ def _extraction_document(
     mode: Literal["performed", "reused"],
     extracted_metadata_path: Path,
     extracted_metadata_provenance_path: Path,
-    prepared_input_paths: tuple[Path, ...] | None = None,
+    snapshot_paths: tuple[Path, ...] | None = None,
     acquired_snapshot_files: tuple[str, ...] | None = None,
     elapsed_seconds: float = 0.0,
     extracted_record_count: int | None = None,
@@ -459,15 +456,13 @@ def _extraction_document(
 ) -> dict[str, object]:
     if mode not in ("performed", "reused"):
         raise ValueError(f"Unsupported extraction mode: {mode}")
-    if (prepared_input_paths is None) == (acquired_snapshot_files is None):
-        raise ValueError(
-            "Exactly one of prepared_input_paths or acquired_snapshot_files is required"
-        )
-    if (mode == "performed") != (prepared_input_paths is not None):
+    if (snapshot_paths is None) == (acquired_snapshot_files is None):
+        raise ValueError("Exactly one of snapshot_paths or acquired_snapshot_files is required")
+    if (mode == "performed") != (snapshot_paths is not None):
         raise ValueError(f"Extraction mode {mode} does not match its provenance input")
     document: dict[str, object] = {"mode": mode}
-    if prepared_input_paths is not None:
-        document["prepared_input_paths"] = [str(path) for path in prepared_input_paths]
+    if snapshot_paths is not None:
+        document["snapshot_paths"] = [str(path) for path in snapshot_paths]
     else:
         document["acquired_snapshot_files"] = list(acquired_snapshot_files or ())
     document.update(

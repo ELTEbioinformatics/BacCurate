@@ -7,17 +7,15 @@ import re
 from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from lxml import etree
 
 from baccurate.adapters.compressed_io import open_binary
-from baccurate.extraction.bioproject import well_formed_bioproject_accession
-from baccurate.extraction.selection import _normalize
+from baccurate.adapters.xml_elements import iter_xml_elements
+from baccurate.bioproject_accession import well_formed_bioproject_accession
+from baccurate.extraction.selection import SelectionDecision, normalize_for_matching
 from baccurate.taxon_registry.species_label_matching import NA
-
-if TYPE_CHECKING:
-    from baccurate.extraction.selection import SelectionDecision
 
 logger = logging.getLogger(__name__)
 
@@ -111,42 +109,24 @@ def _iter_biosample_pairs_with_xml_element(
             continue
         value = attr_elem.text
         if attr_name and value:
-            key = (_normalize(attr_name), _normalize(value))
+            key = (normalize_for_matching(attr_name), normalize_for_matching(value))
             if key not in seen:
                 seen.add(key)
                 yield attr_name, value, "attribute"
 
 
-def _clear_biosample_record(biosample_record: etree._Element) -> None:
-    """Release a streamed BioSample record and previously processed siblings."""
-    biosample_record.clear()
-    parent = biosample_record.getparent()
-    if parent is not None:
-        while biosample_record.getprevious() is not None:
-            del parent[0]
-
-
 def iter_biosample_records(input_file: str | Path) -> Iterator[etree._Element]:
     """Stream BioSample elements with bounded memory."""
     with open_binary(input_file) as stream:
-        context = etree.iterparse(
+        yield from iter_xml_elements(
             stream,
-            events=("end",),
-            tag="BioSample",
+            "BioSample",
             load_dtd=False,
             no_network=True,
             resolve_entities=False,
             huge_tree=True,
             collect_ids=False,
         )
-        try:
-            for _event, biosample_record in context:
-                try:
-                    yield biosample_record
-                finally:
-                    _clear_biosample_record(biosample_record)
-        finally:
-            del context
 
 
 def parse_xml(

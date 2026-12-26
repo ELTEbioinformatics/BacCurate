@@ -1,4 +1,4 @@
-"""IO helpers specific to the extraction stage."""
+"""Assign a taxon to each BioSample from its genome results and submitted organism."""
 
 import csv
 from collections.abc import Container, Iterable, Mapping, Sequence

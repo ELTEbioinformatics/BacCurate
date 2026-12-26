@@ -8,18 +8,17 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
-from baccurate.adapters.script_logging import script_logging
-from baccurate.extraction.bioproject import well_formed_bioproject_accession
+from baccurate.adapters.staging import staged_outputs
+from baccurate.bioproject_accession import well_formed_bioproject_accession
 from baccurate.preparation.ani import MISSING_REPORT_VALUES
-from baccurate.preparation.prerequisites import require_files
+from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
-from baccurate.preparation.staging import staged_outputs
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
+from baccurate.snapshots import SNAPSHOTS
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +53,6 @@ class _FilterResult:
 class _BulkReport:
     label: str
     sequence_table: tuple[str, str]
-    snapshot_id_prefix: str
-    provider: str
-    url: str
     filter_report: Callable[[Path, set[str], bool], _FilterResult]
     bioproject_table: tuple[str, str] | None = None
 
@@ -182,27 +178,18 @@ BULK_REPORTS = {
     "sra": _BulkReport(
         label="SRA",
         sequence_table=("sra_runs.tsv.gz", "sra_run_accessions"),
-        snapshot_id_prefix="ncbi-sra-accessions",
-        provider="NCBI SRA",
-        url="https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/SRA_Accessions.tab",
         filter_report=_filter_sra,
         bioproject_table=("sra_bioprojects.tsv.gz", "sra_bioproject_accessions"),
     ),
     "genbank": _BulkReport(
         label="GenBank",
         sequence_table=("genbank_assemblies.tsv.gz", "genbank_assembly_accessions"),
-        snapshot_id_prefix="ncbi-assembly-summary-genbank",
-        provider="NCBI Assembly",
-        url="https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_genbank.txt",
         filter_report=_filter_assembly,
         bioproject_table=("genbank_bioprojects.tsv.gz", "genbank_bioproject_accessions"),
     ),
     "refseq": _BulkReport(
         label="RefSeq",
         sequence_table=("refseq_assemblies.tsv.gz", "refseq_assembly_accessions"),
-        snapshot_id_prefix="ncbi-assembly-summary-refseq",
-        provider="NCBI Assembly",
-        url="https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/assembly_summary_refseq.txt",
         # Skip bioprojects: RefSeq uses annotation project PRJNA224116.
         filter_report=_filter_assembly,
     ),
@@ -273,13 +260,15 @@ def _load_biosample_scope(id_lists_dir: Path, scope_inputs: ScopeInputs) -> set[
 
 
 def _write_report_outputs(
+    key: str,
     report: _BulkReport,
     snapshot_path: Path,
     manifest_path: Path,
     output_dir: Path,
     biosample_accessions: set[str],
 ) -> None:
-    retrieved_on = datetime.fromtimestamp(snapshot_path.stat().st_mtime, UTC).date()
+    spec = SNAPSHOTS[key]
+    retrieved_on = latest_mtime_date(snapshot_path)
     log.info("%s retrieved_on: %s", report.label, retrieved_on)
     result = report.filter_report(
         snapshot_path, biosample_accessions, report.bioproject_table is not None
@@ -299,11 +288,11 @@ def _write_report_outputs(
                 sha256_file(staged_path),
             )
         SnapshotManifest(
-            snapshot_id=f"{report.snapshot_id_prefix}-{retrieved_on.isoformat()}",
-            provider=report.provider,
-            url=report.url,
+            snapshot_id=f"{spec.snapshot_id_prefix}-{retrieved_on.isoformat()}",
+            provider=spec.provider,
+            url=spec.url,
             retrieved_on=retrieved_on,
-            snapshot_as_of=None,
+            snapshot_as_of=spec.snapshot_as_of,
             file=SnapshotFile(name=snapshot_path.name, sha256=result.snapshot_sha256),
         ).write(stage(manifest_path))
     log.info("%s manifest: %s", report.label, manifest_path)
@@ -330,32 +319,10 @@ def build(
     biosample_accessions = _load_biosample_scope(id_lists_dir, scope_inputs)
     for key, snapshot_path in snapshot_paths.items():
         _write_report_outputs(
-            BULK_REPORTS[key], snapshot_path, manifest_paths[key], output_dir, biosample_accessions
+            key,
+            BULK_REPORTS[key],
+            snapshot_path,
+            manifest_paths[key],
+            output_dir,
+            biosample_accessions,
         )
-
-
-def prepare(
-    *,
-    snapshot_paths: Mapping[str, Path],
-    manifest_paths: Mapping[str, Path],
-    id_lists_dir: Path,
-    scope_inputs: ScopeInputs,
-    output_dir: Path,
-    log_dir: Path | None = None,
-) -> int:
-    """Run build with a log beside output_dir and return the exit status."""
-    log_dir = log_dir or output_dir.parent
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with script_logging(log, log_dir / "prepare_accessions.log"):
-        try:
-            build(
-                snapshot_paths=snapshot_paths,
-                manifest_paths=manifest_paths,
-                id_lists_dir=id_lists_dir,
-                scope_inputs=scope_inputs,
-                output_dir=output_dir,
-            )
-        except (OSError, ValueError) as error:
-            log.error("build failed: %s", error)
-            return 1
-    return 0

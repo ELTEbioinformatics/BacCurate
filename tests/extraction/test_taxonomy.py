@@ -42,7 +42,7 @@ def test_nested_registered_taxa_are_rejected(
     tmp_path: Path, taxa: tuple[Taxon, Taxon], nested_taxid: int
 ) -> None:
     dumps = create_taxonomy_dumps(tmp_path)
-    registry = TaxonRegistry(1, {taxon.key: taxon for taxon in taxa}, {})
+    registry = TaxonRegistry({taxon.key: taxon for taxon in taxa}, {})
 
     with pytest.raises(ValueError, match=f"taxid {nested_taxid} is in the subtrees of both"):
         RegisteredTaxonomy.load(

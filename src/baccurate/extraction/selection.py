@@ -7,22 +7,40 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
-from typing import Self, cast
+from typing import Annotated, Literal, Self, get_args
 
-from baccurate.adapters.config_yaml import ConfigError, load_config_mapping
-from baccurate.extraction.metadata_types import EXTRACTION_TARGET_ORDER, TargetMatch
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from baccurate.adapters.config_yaml import ConfigError, load_config_model
 from baccurate.targets import (
     COLLECTION_DATE_CATEGORY,
     FALLBACK_DATE_CATEGORY,
 )
 
+_TargetName = Literal["date", "iso", "host", "loc"]
+
+# Sets the extracted TSV column order in tables.py.
+EXTRACTION_TARGET_ORDER: tuple[str, ...] = get_args(_TargetName)
+
 _TOKEN_BOUNDARIES = re.compile(r"[\W_]+", re.UNICODE)
-_TARGETS = frozenset(EXTRACTION_TARGET_ORDER)
 
 
-class SelectionConfigError(ConfigError):
-    """Raised when the selection config is missing or invalid."""
+@dataclass(frozen=True, slots=True)
+class TargetMatch:
+    """Category is only set for date matches."""
+
+    target: str
+    category: str = ""
+    # Only true for `loc` matches found by value search.
+    matched_by_value: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,74 +144,31 @@ class _LocationValueMatch:
         return False
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(frozen=True, slots=True)
 class SelectionConfig:
     """Match raw attributes against reviewed per-target select/ignore/reject lists."""
 
-    schema_version: int
     _targets: Mapping[str, _TargetRules]
     _universal_missing: _ValueRejectionRule
     _location_value_match: _LocationValueMatch | None
 
-    def __init__(
-        self,
-        targets: Mapping[str, _TargetRules],
-        universal_missing: _ValueRejectionRule,
-        location_value_match: _LocationValueMatch | None,
-    ) -> None:
-        immutable_targets = {
-            target: _TargetRules(
-                selected=MappingProxyType(dict(rules.selected)),
-                ignored=rules.ignored,
-                discoveries=rules.discoveries,
-                value_rejections=rules.value_rejections,
-            )
-            for target, rules in targets.items()
-        }
-        object.__setattr__(self, "schema_version", 4)
-        object.__setattr__(self, "_targets", MappingProxyType(immutable_targets))
-        object.__setattr__(self, "_universal_missing", universal_missing)
-        object.__setattr__(self, "_location_value_match", location_value_match)
-
     @classmethod
     def load(cls, config_path: Path | str) -> Self:
         path = Path(config_path)
-        config = _load_config(path)
-        _reject_unknown_keys(
-            path,
-            config,
-            {"schema_version", "universal_missing", "location_value_match", "targets"},
-            "",
-        )
-        if config.get("schema_version") != 4:
-            raise SelectionConfigError(f"{path}: schema_version must be 4")
-        targets = _mapping(path, "targets", config.get("targets"))
-        unknown_targets = set(targets) - _TARGETS
-        if unknown_targets:
-            raise SelectionConfigError(
-                f"{path}: targets has unsupported target(s): "
-                f"{', '.join(sorted(str(target) for target in unknown_targets))}"
-            )
-        universal_missing = _compile_value_rejection_rule(
-            path,
-            "universal_missing",
-            "universal_missing",
-            config.get("universal_missing", {}),
-        )
-        location_value_match = _compile_location_value_match(
-            path, config.get("location_value_match")
-        )
+        schema = load_config_model(path, _SelectionConfigSchema)
         return cls(
             {
-                target: _compile_target(path, target, target_config)
-                for target, target_config in targets.items()
+                target: target_schema.compile(target)
+                for target, target_schema in schema.targets.items()
             },
-            universal_missing,
-            location_value_match,
+            schema.universal_missing.compile("universal_missing"),
+            schema.location_value_match.compile(path)
+            if schema.location_value_match is not None
+            else None,
         )
 
     def evaluate(self, *, attribute: str, value: str) -> SelectionDecision:
-        normalized_attribute = _normalize(attribute)
+        normalized_attribute = normalize_for_matching(attribute)
         normalized_value = _normalize_rejection_value(value)
         presentation_value = _presentation_normalize(value)
         identified = [
@@ -257,246 +232,6 @@ class SelectionConfig:
                     )
                     break
         return SelectionDecision(attribute, value, tuple(matches), tuple(events))
-
-
-def _load_config(path: Path) -> Mapping[str, object]:
-    try:
-        config = load_config_mapping(path)
-    except ConfigError as error:
-        raise SelectionConfigError(str(error)) from error
-    return cast(Mapping[str, object], config)
-
-
-def _compile_target(path: Path, target: str, raw_config: object) -> _TargetRules:
-    prefix = f"targets.{target}"
-    config = _mapping(path, prefix, raw_config)
-    _reject_unknown_keys(
-        path,
-        config,
-        {
-            "attribute_discovery",
-            "selected_attributes",
-            "ignored_attributes",
-            "value_rejections",
-        },
-        prefix,
-    )
-    selection_groups = _mapping(
-        path,
-        f"{prefix}.selected_attributes",
-        config.get("selected_attributes", {}),
-    )
-    ignore_groups = _mapping(
-        path,
-        f"{prefix}.ignored_attributes",
-        config.get("ignored_attributes", {}),
-    )
-    if target == "date":
-        unknown_categories = set(selection_groups) - {"collection", "fallback"}
-        if unknown_categories:
-            raise SelectionConfigError(
-                f"{path}: {prefix}.selected_attributes has invalid date category "
-                f"{', '.join(sorted(str(item) for item in unknown_categories))!r}; "
-                "expected collection or fallback"
-            )
-    selected = _selected_decisions(path, target, selection_groups)
-    ignored = frozenset(
-        value
-        for _family, value in _decision_values(path, f"{prefix}.ignored_attributes", ignore_groups)
-    )
-    overlap = set(selected) & ignored
-    if overlap:
-        raise SelectionConfigError(
-            f"{path}: {prefix} attribute {sorted(overlap)[0]!r} is both selected and ignored"
-        )
-    discovery_groups = _mapping(
-        path,
-        f"{prefix}.attribute_discovery",
-        config.get("attribute_discovery", {}),
-    )
-    discoveries = tuple(
-        _compile_discovery(path, target, family, rule) for family, rule in discovery_groups.items()
-    )
-    rejection_groups = _mapping(
-        path,
-        f"{prefix}.value_rejections",
-        config.get("value_rejections", {}),
-    )
-    value_rejections = tuple(
-        _compile_value_rejection_rule(path, f"{prefix}.value_rejections.{family}", family, rule)
-        for family, rule in rejection_groups.items()
-    )
-    return _TargetRules(selected, ignored, discoveries, value_rejections)
-
-
-def _compile_location_value_match(path: Path, raw_config: object) -> _LocationValueMatch | None:
-    if raw_config is None:
-        return None
-    prefix = "location_value_match"
-    config = _mapping(path, prefix, raw_config)
-    _reject_unknown_keys(path, config, {"vocabulary_path", "aliases", "separators"}, prefix)
-    raw_vocabulary_path = config.get("vocabulary_path")
-    if not isinstance(raw_vocabulary_path, str) or not raw_vocabulary_path.strip():
-        raise SelectionConfigError(f"{path}: {prefix}.vocabulary_path must be a non-empty string")
-    vocabulary_path = Path(raw_vocabulary_path)
-    if not vocabulary_path.is_absolute():
-        vocabulary_path = path.parent / vocabulary_path
-    try:
-        vocabulary_text = vocabulary_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        raise SelectionConfigError(
-            f"{path}: {prefix}.vocabulary_path cannot read {vocabulary_path}: {error}"
-        ) from error
-    prefixes = {
-        normalized
-        for line in vocabulary_text.splitlines()
-        if (normalized := _presentation_normalize(line))
-    }
-    if not prefixes:
-        raise SelectionConfigError(
-            f"{path}: {prefix}.vocabulary_path {vocabulary_path} must not be empty"
-        )
-    for alias in _literal_nonempty_string_list(
-        path, f"{prefix}.aliases", config.get("aliases", [])
-    ):
-        normalized_alias = _presentation_normalize(alias)
-        if not normalized_alias:
-            raise SelectionConfigError(f"{path}: {prefix}.aliases must contain non-empty names")
-        prefixes.add(normalized_alias)
-    separators = tuple(
-        _literal_nonempty_string_list(path, f"{prefix}.separators", config.get("separators"))
-    )
-    if not separators:
-        raise SelectionConfigError(f"{path}: {prefix}.separators must not be empty")
-    return _LocationValueMatch(
-        tuple(sorted(prefixes, key=lambda item: (-len(item), item))), separators
-    )
-
-
-def _compile_value_rejection_rule(
-    path: Path, prefix: str, family: object, raw_rule: object
-) -> _ValueRejectionRule:
-    if not isinstance(family, str) or not family:
-        raise SelectionConfigError(f"{path}: {prefix} family name must be a string")
-    rule = _mapping(path, prefix, raw_rule)
-    _reject_unknown_keys(
-        path,
-        rule,
-        {
-            "exact",
-            "observed_variants",
-            "whole_value_prefixes",
-            "explanation_prefixes",
-            "explanation_suffixes",
-            "fuzzy",
-        },
-        prefix,
-    )
-    canonical_exact = frozenset(
-        _normalize_rejection_value(value)
-        for value in _literal_nonempty_string_list(path, f"{prefix}.exact", rule.get("exact", []))
-    )
-    observed_variants = frozenset(
-        _normalize_rejection_value(value)
-        for value in _literal_nonempty_string_list(
-            path,
-            f"{prefix}.observed_variants",
-            rule.get("observed_variants", []),
-        )
-    )
-    whole_value_prefixes = tuple(
-        _presentation_normalize(value)
-        for value in _normalized_nonempty_string_list(
-            path, f"{prefix}.whole_value_prefixes", rule.get("whole_value_prefixes", [])
-        )
-    )
-    explanation_prefixes = tuple(
-        _normalize(value)
-        for value in _normalized_nonempty_string_list(
-            path, f"{prefix}.explanation_prefixes", rule.get("explanation_prefixes", [])
-        )
-    )
-    explanation_suffixes = frozenset(
-        _normalize_rejection_value(value)
-        for value in _normalized_nonempty_string_list(
-            path, f"{prefix}.explanation_suffixes", rule.get("explanation_suffixes", [])
-        )
-    )
-    fuzzy_setting = rule.get("fuzzy")
-    if fuzzy_setting not in (None, "one_edit_unique"):
-        raise SelectionConfigError(
-            f"{path}: {prefix}.fuzzy must be 'one_edit_unique' when configured"
-        )
-    return _ValueRejectionRule(
-        family,
-        canonical_exact | observed_variants,
-        whole_value_prefixes,
-        explanation_prefixes,
-        explanation_suffixes,
-        canonical_exact if fuzzy_setting == "one_edit_unique" else frozenset(),
-    )
-
-
-def _selected_decisions(path: Path, target: str, groups: Mapping[str, object]) -> dict[str, str]:
-    categories = (
-        {"collection": COLLECTION_DATE_CATEGORY, "fallback": FALLBACK_DATE_CATEGORY}
-        if target == "date"
-        else {}
-    )
-    values = _decision_values(path, f"targets.{target}.selected_attributes", groups)
-    result = {}
-    for family, normalized in values:
-        if normalized in result:
-            raise SelectionConfigError(
-                f"{path}: targets.{target}.selected_attributes repeats attribute {normalized!r}"
-            )
-        result[normalized] = categories.get(family, "")
-    return result
-
-
-def _decision_values(
-    path: Path, prefix: str, groups: Mapping[str, object]
-) -> list[tuple[str, str]]:
-    result = []
-    for family, raw_values in groups.items():
-        if not isinstance(family, str) or not family:
-            raise SelectionConfigError(f"{path}: {prefix} family names must be strings")
-        for value in _normalized_nonempty_string_list(path, f"{prefix}.{family}", raw_values):
-            result.append((family, _normalize(value)))
-    return result
-
-
-def _compile_discovery(path: Path, target: str, family: object, raw_rule: object) -> _DiscoveryRule:
-    prefix = f"targets.{target}.attribute_discovery.{family}"
-    if not isinstance(family, str) or not family:
-        raise SelectionConfigError(
-            f"{path}: targets.{target}.attribute_discovery family names must be strings"
-        )
-    rule = _mapping(path, prefix, raw_rule)
-    _reject_unknown_keys(path, rule, {"tokens", "phrases", "regex"}, prefix)
-    tokens = frozenset(
-        _normalize(value)
-        for value in _normalized_nonempty_string_list(
-            path, f"{prefix}.tokens", rule.get("tokens", [])
-        )
-    )
-    phrases = tuple(
-        _normalize(value)
-        for value in _normalized_nonempty_string_list(
-            path, f"{prefix}.phrases", rule.get("phrases", [])
-        )
-    )
-    patterns = []
-    for index, pattern in enumerate(
-        _literal_nonempty_string_list(path, f"{prefix}.regex", rule.get("regex", []))
-    ):
-        try:
-            patterns.append(re.compile(pattern))
-        except re.error as error:
-            raise SelectionConfigError(
-                f"{path}: {prefix}.regex[{index}] invalid regular expression {pattern!r}: {error}"
-            ) from error
-    return _DiscoveryRule(family, tokens, phrases, tuple(patterns))
 
 
 def _target_rejection(
@@ -584,41 +319,7 @@ def _optimal_string_alignment_distance_at_most_two(left: str, right: str) -> int
     return min(previous[-1], 3)
 
 
-def _mapping(path: Path, prefix: str, value: object) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise SelectionConfigError(f"{path}: {prefix} must be a mapping")
-    return value
-
-
-def _normalized_nonempty_string_list(path: Path, prefix: str, value: object) -> Sequence[str]:
-    if not isinstance(value, list):
-        raise SelectionConfigError(f"{path}: {prefix} must be a list")
-    for index, item in enumerate(value):
-        if not isinstance(item, str) or not _normalize(item):
-            raise SelectionConfigError(f"{path}: {prefix}[{index}] must be a non-empty string")
-    return value
-
-
-def _literal_nonempty_string_list(path: Path, prefix: str, value: object) -> Sequence[str]:
-    if not isinstance(value, list):
-        raise SelectionConfigError(f"{path}: {prefix} must be a list")
-    for index, item in enumerate(value):
-        if not isinstance(item, str) or not item:
-            raise SelectionConfigError(f"{path}: {prefix}[{index}] must be a non-empty string")
-    return value
-
-
-def _reject_unknown_keys(
-    path: Path, mapping: Mapping[str, object], allowed: set[str], prefix: str
-) -> None:
-    unknown = set(mapping) - allowed
-    if unknown:
-        unknown_key = sorted(str(key) for key in unknown)[0]
-        config_key = f"{prefix}.{unknown_key}" if prefix else unknown_key
-        raise SelectionConfigError(f"{path}: {config_key}: unknown config key")
-
-
-def _normalize(value: str) -> str:
+def normalize_for_matching(value: str) -> str:
     normalized = _presentation_normalize(value)
     return " ".join(_TOKEN_BOUNDARIES.sub(" ", normalized).split())
 
@@ -631,5 +332,211 @@ def _presentation_normalize(value: str) -> str:
 
 
 def _normalize_rejection_value(value: str) -> str:
-    normalized = _normalize(value)
+    normalized = normalize_for_matching(value)
     return normalized or _presentation_normalize(value)
+
+
+_STRICT_MODEL = ConfigDict(extra="forbid", strict=True)
+_DATE_CATEGORIES = {
+    "collection": COLLECTION_DATE_CATEGORY,
+    "fallback": FALLBACK_DATE_CATEGORY,
+}
+
+
+def _require_nonempty(value: str) -> str:
+    if not value:
+        raise ValueError("must be a non-empty string")
+    return value
+
+
+def _require_nonblank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+def _require_normalized_nonempty(value: str) -> str:
+    if not normalize_for_matching(value):
+        raise ValueError("must not be empty after normalization")
+    return value
+
+
+def _require_presentation_nonempty(value: str) -> str:
+    if not _presentation_normalize(value):
+        raise ValueError("must not be empty after normalization")
+    return value
+
+
+def _compile_regex(value: object) -> re.Pattern[str]:
+    if not isinstance(value, str) or not value:
+        raise ValueError("must be a non-empty string")
+    try:
+        return re.compile(value)
+    except re.error as error:
+        raise ValueError(f"invalid regular expression {value!r}: {error}") from error
+
+
+_NonEmptyStr = Annotated[str, AfterValidator(_require_nonempty)]
+_NonBlankStr = Annotated[str, AfterValidator(_require_nonblank)]
+_NormalizedNonEmptyStr = Annotated[str, AfterValidator(_require_normalized_nonempty)]
+_PresentationNonEmptyStr = Annotated[str, AfterValidator(_require_presentation_nonempty)]
+_CompiledRegex = Annotated[re.Pattern[str], BeforeValidator(_compile_regex)]
+
+
+def _unique_normalized_attributes(groups: Mapping[str, Sequence[str]], section: str) -> set[str]:
+    seen: set[str] = set()
+    for attributes in groups.values():
+        for attribute in attributes:
+            normalized = normalize_for_matching(attribute)
+            if normalized in seen:
+                raise ValueError(f"{section} repeats attribute {normalized!r}")
+            seen.add(normalized)
+    return seen
+
+
+class _ValueRejectionSchema(BaseModel):
+    model_config = _STRICT_MODEL
+
+    exact: list[_NonEmptyStr] = Field(default_factory=list)
+    observed_variants: list[_NonEmptyStr] = Field(default_factory=list)
+    whole_value_prefixes: list[_NormalizedNonEmptyStr] = Field(default_factory=list)
+    explanation_prefixes: list[_NormalizedNonEmptyStr] = Field(default_factory=list)
+    explanation_suffixes: list[_NormalizedNonEmptyStr] = Field(default_factory=list)
+    fuzzy: Literal["one_edit_unique"] | None = None
+
+    def compile(self, family: str) -> _ValueRejectionRule:
+        canonical_exact = frozenset(_normalize_rejection_value(v) for v in self.exact)
+        observed = frozenset(_normalize_rejection_value(v) for v in self.observed_variants)
+        return _ValueRejectionRule(
+            family=family,
+            exact=canonical_exact | observed,
+            whole_value_prefixes=tuple(
+                _presentation_normalize(v) for v in self.whole_value_prefixes
+            ),
+            explanation_prefixes=tuple(
+                normalize_for_matching(v) for v in self.explanation_prefixes
+            ),
+            explanation_suffixes=frozenset(
+                _normalize_rejection_value(v) for v in self.explanation_suffixes
+            ),
+            fuzzy_references=canonical_exact if self.fuzzy == "one_edit_unique" else frozenset(),
+        )
+
+
+class _DiscoverySchema(BaseModel):
+    model_config = _STRICT_MODEL
+
+    tokens: list[_NormalizedNonEmptyStr] = Field(default_factory=list)
+    phrases: list[_NormalizedNonEmptyStr] = Field(default_factory=list)
+    regex: list[_CompiledRegex] = Field(default_factory=list)
+
+    def compile(self, family: str) -> _DiscoveryRule:
+        return _DiscoveryRule(
+            family=family,
+            tokens=frozenset(normalize_for_matching(v) for v in self.tokens),
+            phrases=tuple(normalize_for_matching(v) for v in self.phrases),
+            patterns=tuple(self.regex),
+        )
+
+
+class _LocationValueMatchSchema(BaseModel):
+    model_config = _STRICT_MODEL
+
+    vocabulary_path: _NonBlankStr
+    aliases: list[_PresentationNonEmptyStr] = Field(default_factory=list)
+    separators: list[_NonEmptyStr] = Field(min_length=1)
+
+    def compile(self, config_path: Path) -> _LocationValueMatch:
+        vocabulary_path = Path(self.vocabulary_path)
+        if not vocabulary_path.is_absolute():
+            vocabulary_path = config_path.parent / vocabulary_path
+        try:
+            vocabulary_text = vocabulary_path.read_text(encoding="utf-8-sig")
+        except OSError as error:
+            raise ConfigError(
+                f"{config_path}: location_value_match.vocabulary_path: "
+                f"cannot read {vocabulary_path}: {error}"
+            ) from error
+        prefixes = {
+            normalized
+            for line in vocabulary_text.splitlines()
+            if (normalized := _presentation_normalize(line))
+        }
+        if not prefixes:
+            raise ConfigError(
+                f"{config_path}: location_value_match.vocabulary_path: "
+                f"{vocabulary_path} must not be empty"
+            )
+        prefixes.update(_presentation_normalize(alias) for alias in self.aliases)
+        return _LocationValueMatch(
+            prefixes=tuple(sorted(prefixes, key=lambda item: (-len(item), item))),
+            separators=tuple(self.separators),
+        )
+
+
+class _TargetSchema(BaseModel):
+    model_config = _STRICT_MODEL
+
+    attribute_discovery: dict[_NonEmptyStr, _DiscoverySchema] = Field(default_factory=dict)
+    selected_attributes: dict[_NonEmptyStr, list[_NormalizedNonEmptyStr]] = Field(
+        default_factory=dict
+    )
+    ignored_attributes: dict[_NonEmptyStr, list[_NormalizedNonEmptyStr]] = Field(
+        default_factory=dict
+    )
+    value_rejections: dict[_NonEmptyStr, _ValueRejectionSchema] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_attributes(self) -> Self:
+        selected = _unique_normalized_attributes(self.selected_attributes, "selected_attributes")
+        ignored = _unique_normalized_attributes(self.ignored_attributes, "ignored_attributes")
+        overlap = selected & ignored
+        if overlap:
+            raise ValueError(f"attribute {sorted(overlap)[0]!r} is both selected and ignored")
+        return self
+
+    def compile(self, target: str) -> _TargetRules:
+        categories = _DATE_CATEGORIES if target == "date" else {}
+        selected = {
+            normalize_for_matching(attribute): categories.get(family, "")
+            for family, attributes in self.selected_attributes.items()
+            for attribute in attributes
+        }
+        ignored = frozenset(
+            normalize_for_matching(attribute)
+            for attributes in self.ignored_attributes.values()
+            for attribute in attributes
+        )
+        discoveries = tuple(
+            discovery_schema.compile(family)
+            for family, discovery_schema in self.attribute_discovery.items()
+        )
+        value_rejections = tuple(
+            rejection_schema.compile(family)
+            for family, rejection_schema in self.value_rejections.items()
+        )
+        return _TargetRules(selected, ignored, discoveries, value_rejections)
+
+
+class _SelectionConfigSchema(BaseModel):
+    model_config = _STRICT_MODEL
+
+    schema_version: Literal[4]
+    universal_missing: _ValueRejectionSchema = Field(default_factory=_ValueRejectionSchema)
+    location_value_match: _LocationValueMatchSchema | None = None
+    targets: dict[_TargetName, _TargetSchema]
+
+    @field_validator("targets")
+    @classmethod
+    def _validate_date_categories(
+        cls, targets: dict[_TargetName, _TargetSchema]
+    ) -> dict[_TargetName, _TargetSchema]:
+        date_target = targets.get("date")
+        if date_target is not None:
+            unknown = set(date_target.selected_attributes) - set(_DATE_CATEGORIES)
+            if unknown:
+                raise ValueError(
+                    "date.selected_attributes has invalid date category "
+                    f"{', '.join(sorted(unknown))!r}; expected collection or fallback"
+                )
+        return targets

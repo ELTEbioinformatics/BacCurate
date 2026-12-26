@@ -8,16 +8,7 @@ from typing import Annotated
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-MANIFEST_ROLES: tuple[str, ...] = (
-    "biosample",
-    "biosample_dump",
-    "taxonomy",
-    "sra",
-    "genbank",
-    "refseq",
-    "atb",
-    "ani",
-)
+from baccurate.snapshots import INDEX_MANIFEST_KEYS
 
 Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -75,12 +66,12 @@ class BiosampleIndexProvenance(BaseModel):
 
     @field_validator("manifests")
     @classmethod
-    def _order_manifest_roles(
+    def _order_manifest_keys(
         cls, manifests: dict[str, ManifestRecord]
     ) -> dict[str, ManifestRecord]:
-        if set(manifests) != set(MANIFEST_ROLES):
-            raise ValueError(f"manifest roles {sorted(manifests)} != {list(MANIFEST_ROLES)}")
-        return {role: manifests[role] for role in MANIFEST_ROLES}
+        if set(manifests) != set(INDEX_MANIFEST_KEYS):
+            raise ValueError(f"manifest keys {sorted(manifests)} != {list(INDEX_MANIFEST_KEYS)}")
+        return {key: manifests[key] for key in INDEX_MANIFEST_KEYS}
 
     @classmethod
     def load(cls, path: Path) -> BiosampleIndexProvenance:

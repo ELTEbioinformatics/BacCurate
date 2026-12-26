@@ -12,13 +12,13 @@ from typing import Protocol, TextIO
 
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
 from baccurate.adapters.progress import make_progress_bar
-from baccurate.extraction import (
+from baccurate.extraction.taxon_assignment import (
     SEQUENCE_ACCESSION_COLUMNS,
     TAXON_COLUMNS,
-    TaxonMatch,
     require_columns,
     validate_taxon_values,
 )
+from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.paths import DEFAULT_NAMES_DMP, DEFAULT_NODES_DMP
 from baccurate.provenance.extracted_metadata import validate_extracted_metadata
 from baccurate.run.location_review_worklist import (
