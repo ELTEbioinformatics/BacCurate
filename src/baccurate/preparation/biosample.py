@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import gzip
-import hashlib
 import logging
 from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
-from typing import BinaryIO
 
 from lxml import etree
 
@@ -17,7 +15,7 @@ from baccurate.adapters.staging import staged_outputs
 from baccurate.adapters.xml_elements import iter_xml_elements
 from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, load_scope
-from baccurate.provenance.sha256 import sha256_file
+from baccurate.provenance.sha256 import Sha256Reader, sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
 from baccurate.snapshots import SNAPSHOTS
 
@@ -26,17 +24,6 @@ log = logging.getLogger(__name__)
 PROGRESS_EVERY = 2_000_000
 ID_LIST_HEADER = "accession\ttaxid\torganism\n"
 SUMMARY_HEADER = "taxon_key\trun_date\ttaxids\tsnapshot_file\trows\tstatus\tsha256\n"
-
-
-class _Sha256Reader:
-    def __init__(self, stream: BinaryIO) -> None:
-        self._stream = stream
-        self.digest = hashlib.sha256()
-
-    def read(self, size: int = -1) -> bytes:
-        data = self._stream.read(size)
-        self.digest.update(data)
-        return data
 
 
 def _stream(
@@ -62,7 +49,7 @@ def _stream(
             subset = stack.enter_context(open_deterministic_gzip_text(subset_path))
             subset.write('<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n')
 
-        hashed_dump = _Sha256Reader(stack.enter_context(dump_path.open("rb")))
+        hashed_dump = Sha256Reader(stack.enter_context(dump_path.open("rb")))
         dump = (
             stack.enter_context(gzip.GzipFile(fileobj=hashed_dump))
             if dump_path.suffix == ".gz"

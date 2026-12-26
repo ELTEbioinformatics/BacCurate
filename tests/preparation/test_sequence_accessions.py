@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 _SRA_COLUMNS = [
     "Accession",
+    "Experiment",
     "Type",
     "Status",
     "Visibility",
@@ -43,8 +44,8 @@ def test_sra_filter_keeps_rows_after_a_field_opening_with_a_quote(
         tmp_path / "SRA_Accessions.tab",
         [
             [_SRA_COLUMNS[0], "Center", *_SRA_COLUMNS[1:]],
-            ["ERR000001", '"Laboratory of Molecular Medicine', *live_run, "SAMEA1", "-", "-"],
-            ["ERR000002", "Center B", *live_run, "SAMEA2", "-", "-"],
+            ["ERR000001", '"Laboratory of Molecular Medicine', "-", *live_run, "SAMEA1", "-", "-"],
+            ["ERR000002", "Center B", "ERX000002", *live_run, "SAMEA2", "-", "-"],
         ],
     )
 
@@ -86,15 +87,15 @@ def test_sra_filter_takes_projects_from_run_and_experiment_rows(
         tmp_path / "SRA_Accessions.tab",
         [
             _SRA_COLUMNS,
-            ["ERR000001", "RUN", "live", "public", "1", "SAMEA1", "-", "PRJEB100"],
-            ["ERX000001", "EXPERIMENT", "live", "public", "0", "SAMEA1", "-", "PRJEB200"],
-            ["ERX000002", "EXPERIMENT", "suppressed", "public", "0", "SAMEA2", "-", "PRJEB300"],
-            ["ERS000001", "SAMPLE", "live", "public", "1", "SAMEA2", "-", "PRJEB400"],
-            ["ERR000002", "RUN", "live", "public", "1", "SAMEA2", "-", "-"],
-            ["ERR000003", "RUN", "live", "public", "1", "SAMEA2", "-", "PRJEB"],
-            ["ERR000004", "RUN", "live", "public", "1", "SAMEA9", "-", "PRJEB500"],
+            ["ERR000001", "ERX000001", "RUN", "live", "public", "1", "SAMEA1", "-", "PRJEB100"],
+            ["ERX000001", "-", "EXPERIMENT", "live", "public", "0", "SAMEA1", "-", "PRJEB200"],
+            ["ERX2", "-", "EXPERIMENT", "suppressed", "public", "0", "SAMEA2", "-", "PRJEB300"],
+            ["ERS000001", "-", "SAMPLE", "live", "public", "1", "SAMEA2", "-", "PRJEB400"],
+            ["ERR000002", "ERX000002", "RUN", "live", "public", "1", "SAMEA2", "-", "-"],
+            ["ERR000003", "ERX000003", "RUN", "live", "public", "1", "SAMEA2", "-", "PRJEB"],
+            ["ERR000004", "ERX000004", "RUN", "live", "public", "1", "SAMEA9", "-", "PRJEB500"],
             # truncated row
-            ["ERR000005", "RUN", "live", "public", "1", "SAMEA1"],
+            ["ERR000005", "ERX000005", "RUN", "live", "public", "1", "SAMEA1"],
         ],
     )
 
@@ -193,10 +194,10 @@ def inputs(
         paths.snapshot_path("sra"),
         [
             _SRA_COLUMNS,
-            ["ERR1", "RUN", "live", "public", "1", "SAMN_NCBI", "-", "PRJEB1"],
-            ["ERX1", "EXPERIMENT", "live", "public", "-", "SAMN_NCBI", "-", "PRJEB0"],
-            ["ERR2", "RUN", "live", "public", "1", "SAMN_ATB_REG", "-", "PRJEB2"],
-            ["ERR3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
+            ["ERR1", "ERX1", "RUN", "live", "public", "1", "SAMN_NCBI", "-", "PRJEB1"],
+            ["ERX1", "-", "EXPERIMENT", "live", "public", "-", "SAMN_NCBI", "-", "PRJEB0"],
+            ["ERR2", "ERX2", "RUN", "live", "public", "1", "SAMN_ATB_REG", "-", "PRJEB2"],
+            ["ERR3", "ERX3", "RUN", "live", "public", "1", "SAMN_ATB_UNREG", "-", "PRJEB3"],
         ],
     )
     write_tsv(
@@ -222,6 +223,8 @@ def _output_names(keys: list[str]) -> list[str]:
         names.append(report.sequence_table[0])
         if report.bioproject_table:
             names.append(report.bioproject_table[0])
+        if report.run_experiments_file:
+            names.append(report.run_experiments_file)
     return sorted(names)
 
 
@@ -239,6 +242,9 @@ def test_cli_filters_every_report_by_id_lists_and_registered_genome_results(
     )
     assert _read_gz(output_dir / "sra_bioprojects.tsv.gz") == (
         "accession\tsra_bioproject_accessions\nSAMN_ATB_REG\tPRJEB2\nSAMN_NCBI\tPRJEB0,PRJEB1\n"
+    )
+    assert _read_gz(output_dir / "sra_run_experiments.tsv.gz") == (
+        "sra_run_accession\tsra_experiment_accession\nERR1\tERX1\nERR2\tERX2\n"
     )
     assert _read_gz(output_dir / "genbank_assemblies.tsv.gz") == (
         "accession\tgenbank_assembly_accessions\n"

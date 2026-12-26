@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _SPECIES_CALLS_HEADER = ["sample_accession", "scientific_name", "sylph_species", "HQ"]
 _SRA_COLUMNS = [
     "Accession",
+    "Experiment",
     "Type",
     "Status",
     "Visibility",
@@ -52,6 +53,7 @@ def fixture_paths(
     write_tsv: Callable[[Path, list[list[str]]], Path],
     write_dmp: Callable[[Path, list[tuple[int, int]]], Path],
     write_biosample_dump: Callable[[Path, list[tuple[str, str, str]]], Path],
+    write_sra_metadata_archive: Callable[[Path, list[tuple[str, str]]], Path],
 ) -> PreparationPaths:
     taxa_yaml = tmp_path / "taxa.yaml"
     shutil.copyfile(standardization_fixture_resources.taxon_registry, taxa_yaml)
@@ -92,9 +94,9 @@ def fixture_paths(
         paths.snapshot_path("sra"),
         [
             _SRA_COLUMNS,
-            ["ERR1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"],
-            ["ERR2", "RUN", "live", "public", "1", "SAMN_ATB_ONLY", "-", "PRJEB2"],
-            ["ERR3", "RUN", "live", "public", "1", "SAMN_OUT", "-", "PRJEB3"],
+            ["ERR1", "ERX1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"],
+            ["ERR2", "ERX2", "RUN", "live", "public", "1", "SAMN_ATB_ONLY", "-", "PRJEB2"],
+            ["ERR3", "ERX3", "RUN", "live", "public", "1", "SAMN_OUT", "-", "PRJEB3"],
         ],
     )
     write_tsv(
@@ -112,6 +114,7 @@ def fixture_paths(
             ["GCF_000000001.1", "latest", "SAMN_ACINETO", "PRJNA224116"],
         ],
     )
+    write_sra_metadata_archive(paths.snapshot_path("sra_metadata"), [("ERA1", "")])
     return paths
 
 
@@ -165,6 +168,7 @@ def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths)
     for manifest_path in (
         *fixture_paths.index_manifests().values(),
         fixture_paths.manifest_path("bioproject"),
+        fixture_paths.manifest_path("sra_metadata"),
     ):
         assert manifest_path.is_file()
 
@@ -244,7 +248,10 @@ def test_prepare_all_runs_only_the_requested_step_slice(
     fixture_paths.snapshot_path("bioproject").write_bytes(gzip.compress(b"<PackageSet />\n"))
     write_tsv(
         fixture_paths.snapshot_path("sra"),
-        [_SRA_COLUMNS, ["ERR1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"]],
+        [
+            _SRA_COLUMNS,
+            ["ERR1", "ERX1", "RUN", "live", "public", "1", "SAMN_STRAIN", "-", "PRJEB1"],
+        ],
     )
 
     assert prepare_all(paths=fixture_paths, from_step="bioproject", to_step="index") == 0
@@ -304,6 +311,7 @@ def test_prepare_all_fails_fast_when_snapshot_prerequisites_are_missing(
         ("biosample", fixture_paths.taxa_yaml),
         ("bioproject", fixture_paths.snapshot_path("bioproject")),
         ("accessions", fixture_paths.snapshot_path("sra")),
+        ("sra-libraries", fixture_paths.snapshot_path("sra_metadata")),
     ]
     for _, path in expected:
         path.unlink()

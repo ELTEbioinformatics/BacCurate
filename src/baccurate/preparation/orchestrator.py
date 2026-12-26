@@ -15,6 +15,7 @@ from baccurate.preparation import (
     biosample,
     biosample_index,
     sequence_accessions,
+    sra_libraries,
 )
 from baccurate.preparation.record_snapshot import record_snapshot
 from baccurate.preparation.scope import ScopeInputs
@@ -89,11 +90,21 @@ STEP_SPECS: tuple[StepSpec, ...] = (
         name="accessions",
         help="filter the SRA, GenBank, and RefSeq bulk reports to in-scope BioSamples",
         description=(
-            "Write sequence-accession and BioProject intermediates and a snapshot manifest for "
-            "each selected bulk report, keeping BioSamples in an ID list or with a registered ANI "
-            "species or AllTheBacteria species call."
+            "Write sequence-accession, BioProject, and SRA run-experiment intermediates and a "
+            "snapshot manifest for each selected bulk report, keeping BioSamples in an ID list or "
+            "with a registered ANI species or AllTheBacteria species call."
         ),
         accepts_reports=True,
+    ),
+    StepSpec(
+        name="sra-libraries",
+        help="extract the library strategy, source, and platform of each SRA run",
+        description=(
+            "Read NCBI's full SRA metadata archive and write the library strategy, library source, "
+            "and platform of each public SRA run of an in-scope BioSample, and a snapshot manifest "
+            "for the archive."
+        ),
+        retrieved_on_help="YYYY-MM-DD; defaults to the archive's UTC modification date",
     ),
     StepSpec(
         name="index",
@@ -128,6 +139,7 @@ def _build_steps(
     biosample_dump = paths.snapshot_path("biosample_dump")
     biosample_subset = paths.snapshot_path("biosample")
     bioproject_snapshot = paths.snapshot_path("bioproject")
+    sra_metadata_archive = paths.snapshot_path("sra_metadata")
     genbank_snapshot = paths.snapshot_path("genbank")
 
     taxonomy_manifest = paths.manifest_path("taxonomy")
@@ -136,6 +148,7 @@ def _build_steps(
     biosample_manifest = paths.manifest_path("biosample")
     biosample_dump_manifest = paths.manifest_path("biosample_dump")
     bioproject_manifest = paths.manifest_path("bioproject")
+    sra_metadata_manifest = paths.manifest_path("sra_metadata")
 
     scope_inputs = ScopeInputs(
         ani_path=paths.ani_species_table,
@@ -227,13 +240,28 @@ def _build_steps(
                 id_lists_summary,
                 *bulk_snapshots.values(),
             ),
-            produced_paths=(*bulk_manifests.values(), *sequence_accession_intermediates),
+            produced_paths=(
+                *bulk_manifests.values(),
+                *sequence_accession_intermediates,
+                paths.sra_run_experiments,
+            ),
             run=lambda: sequence_accessions.build(
                 snapshot_paths=bulk_snapshots,
                 manifest_paths=bulk_manifests,
                 id_lists_dir=paths.id_lists_dir,
                 scope_inputs=scope_inputs,
                 output_dir=paths.sequence_accessions_dir,
+            ),
+        ),
+        "sra-libraries": _Step(
+            required_files=(sra_metadata_archive, paths.sra_run_experiments),
+            produced_paths=(paths.sra_libraries, sra_metadata_manifest),
+            run=lambda: sra_libraries.build(
+                archive_path=sra_metadata_archive,
+                run_experiments_path=paths.sra_run_experiments,
+                output_path=paths.sra_libraries,
+                manifest_path=sra_metadata_manifest,
+                retrieved_on=retrieved_on,
             ),
         ),
         "index": _Step(

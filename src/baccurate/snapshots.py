@@ -97,6 +97,20 @@ SNAPSHOTS: Mapping[str, SnapshotSpec] = MappingProxyType(
             run_report_key="sra",
             run_report_order=0,
         ),
+        "sra_metadata": SnapshotSpec(
+            key="sra_metadata",
+            label="SRA Metadata Archive",
+            provider="NCBI SRA",
+            url=(
+                "https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/"
+                "NCBI_SRA_Metadata_Full_20260814.tar.gz"
+            ),
+            files=("NCBI_SRA_Metadata_Full_20260814.tar.gz",),
+            manifest_file="sra_metadata.yaml",
+            snapshot_id_prefix="ncbi-sra-metadata-full",
+            snapshot_as_of=date(2026, 8, 14),
+            in_index_provenance=False,
+        ),
         "genbank": SnapshotSpec(
             key="genbank",
             label="GenBank Assembly",
@@ -168,6 +182,7 @@ RUN_REPORT_INDEX_SNAPSHOTS: tuple[SnapshotSpec, ...] = tuple(
     )
 )
 BULK_REPORT_KEYS: tuple[str, ...] = ("sra", "genbank", "refseq")
+SRA_RUN_EXPERIMENTS_FILE = "sra_run_experiments.tsv.gz"
 
 
 def manifest_path(key: str, manifests_dir: Path | None = None) -> Path:
@@ -217,6 +232,14 @@ class PreparationPaths:
     @property
     def sequence_accessions_dir(self) -> Path:
         return self.raw_dir / "sequence_accessions"
+
+    @property
+    def sra_run_experiments(self) -> Path:
+        return self.sequence_accessions_dir / SRA_RUN_EXPERIMENTS_FILE
+
+    @property
+    def sra_libraries(self) -> Path:
+        return self.raw_dir / "sra_libraries.tsv.gz"
 
     @property
     def index_output(self) -> Path:

@@ -42,7 +42,7 @@ def test_default_specs_map_every_snapshot_to_canonical_urls_and_paths() -> None:
             url=SNAPSHOTS[key].url,
             files=DEFAULT_PREPARATION_PATHS.snapshot_paths(key),
         )
-        for key in ("atb", "ani", "genbank", "refseq", "sra")
+        for key in ("atb", "ani", "genbank", "refseq", "sra", "sra_metadata")
     }
     assert specs == direct_files | {
         "biosample": DownloadSpec(
