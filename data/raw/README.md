@@ -40,6 +40,8 @@ This folder contains immutable pipeline inputs.
     rows, joined with `,`, or `NA`.
   - `genbank_bioproject_accessions` - Submission BioProject accessions of the GenBank genome
     assemblies, joined with `,`, or `NA`.
+  - `sra_library_strategies` - Library strategies aligned with `sra_run_accessions` (duplicates kept, `unknown` if missing), joined with `,`, or `NA`.
+  - `sra_platforms` - Sequencing platforms, same format as `sra_library_strategies`.
 
 - `biosample_index.provenance.yaml` - Portable provenance record written alongside
   `biosample_index.tsv.gz` by `uv run baccurate-prepare index`. Records the index digest and row

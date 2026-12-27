@@ -110,8 +110,8 @@ STEP_SPECS: tuple[StepSpec, ...] = (
         name="index",
         help="assemble the BioSample index",
         description=(
-            "Join ID lists, ANI species, AllTheBacteria species calls, and sequence-accession "
-            "intermediates into one row per BioSample."
+            "Join ID lists, ANI species, AllTheBacteria species calls, sequence-accession "
+            "intermediates, and SRA library fields into one row per BioSample."
         ),
     ),
 )
@@ -273,12 +273,14 @@ def _build_steps(
                 id_lists_summary,
                 *index_manifests.values(),
                 *sequence_accession_intermediates,
+                paths.sra_libraries,
             ),
             produced_paths=(paths.index_output, index_provenance),
             run=lambda: biosample_index.build(
                 id_lists_dir=paths.id_lists_dir,
                 scope_inputs=scope_inputs,
                 sequence_accessions_dir=paths.sequence_accessions_dir,
+                sra_libraries_path=paths.sra_libraries,
                 output_path=paths.index_output,
                 manifest_paths=index_manifests,
                 provenance_path=index_provenance,

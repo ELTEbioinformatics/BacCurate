@@ -11,6 +11,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS
 from baccurate.paths import REPO_ROOT
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.run import publish
@@ -99,6 +100,29 @@ def test_publish_renames_the_source_database_columns_in_every_format(tmp_path: P
         ["PRJNA3"],
         None,
     ]
+
+
+def test_publish_writes_sra_values_as_one_list_item_per_run(tmp_path: Path) -> None:
+    columns = ["accession", *SRA_RUN_COLUMNS, *publish.SCALAR_TYPES]
+    runs = ["SRR1||SRR2||SRR3", "WGS||WGS||unknown", "ILLUMINA||OXFORD_NANOPORE||unknown"]
+    run_dir = _write_run(
+        tmp_path,
+        columns,
+        [["SAMN1", *runs, *BLANK_SCALARS], ["SAMN2", "", "", "", *BLANK_SCALARS]],
+    )
+
+    publish.publish(run_dir)
+
+    expected = [tuple(value.split("||") for value in runs), (None, None, None)]
+    parquet = (run_dir / f"{STEM}.parquet").as_posix()
+    selected = duckdb.sql(
+        f"SELECT {', '.join(SRA_RUN_COLUMNS)} FROM '{parquet}' ORDER BY biosample_accession"
+    )
+    assert selected.types == ["VARCHAR[]"] * 3
+    assert selected.fetchall() == expected
+    assert [
+        tuple(record[column] for column in SRA_RUN_COLUMNS) for record in _jsonl_records(run_dir)
+    ] == expected
 
 
 def test_publish_writes_the_default_order_preview_first_in_the_parquet(

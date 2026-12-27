@@ -12,8 +12,9 @@ from typing import Protocol, TextIO
 
 from baccurate.adapters.llm.client import LLMSettings, load_llm_settings
 from baccurate.adapters.progress import make_progress_bar
+from baccurate.extraction.sra_runs import validate_sra_run_values
 from baccurate.extraction.taxon_assignment import (
-    SEQUENCE_ACCESSION_COLUMNS,
+    SEQUENCE_COLUMNS,
     TAXON_COLUMNS,
     require_columns,
     validate_taxon_values,
@@ -126,7 +127,7 @@ class _FinalRow:
     accession: str
     taxon_values: tuple[str, ...]
     bioproject: str
-    sequence_accessions: tuple[str, ...]
+    sequence_values: tuple[str, ...]
     date: RecordDates | None
     location: LocationOutcome | LocationRejection | None
     isolation_source: IsolationSourceOutcome | None
@@ -145,7 +146,7 @@ class _FinalRowAssembler:
     base_columns = (
         "accession",
         "bioproject",
-        *SEQUENCE_ACCESSION_COLUMNS,
+        *SEQUENCE_COLUMNS,
         *TAXON_COLUMNS,
     )
 
@@ -192,9 +193,7 @@ class _FinalRowAssembler:
             accession=extracted_record["accession"],
             taxon_values=tuple(extracted_record[column] for column in TAXON_COLUMNS),
             bioproject=extracted_record.get("bioproject_accession", ""),
-            sequence_accessions=tuple(
-                extracted_record.get(column, "") for column in SEQUENCE_ACCESSION_COLUMNS
-            ),
+            sequence_values=tuple(extracted_record.get(column, "") for column in SEQUENCE_COLUMNS),
             date=date,
             location=location,
             isolation_source=isolation_source,
@@ -206,7 +205,7 @@ class _FinalRowAssembler:
         values: tuple[object, ...] = (
             final_row.accession,
             final_row.bioproject,
-            *final_row.sequence_accessions,
+            *final_row.sequence_values,
             *final_row.taxon_values,
         )
         if StandardizationTarget.DATE in self._selected_targets:
@@ -633,6 +632,7 @@ class DatasetBuilder:
                 if not accession:
                     raise ValueError(f"Record {row_number} has no accession")
                 validate_taxon_values(extracted_record, request.taxon_registry, record_id=accession)
+                validate_sra_run_values(extracted_record, record_id=accession)
                 if taxon_key not in selected:
                     continue
                 reporting_group = _reporting_group(extracted_record)
@@ -838,7 +838,7 @@ def _required_columns(targets: Sequence[StandardizationTarget]) -> tuple[str, ..
         "accession",
         "taxon_key",
         "bioproject_accession",
-        *SEQUENCE_ACCESSION_COLUMNS,
+        *SEQUENCE_COLUMNS,
         *TAXON_COLUMNS,
         *(column for target in targets for column in sorted(TARGET_SPECS[target].input_columns)),
     )

@@ -50,6 +50,7 @@ def _provenance(**overrides: object) -> BiosampleIndexProvenance:
                 FileDigest(name="sequence_accessions/sra_runs.tsv.gz", sha256=_SHA_A),
                 FileDigest(name="sequence_accessions/genbank_assemblies.tsv.gz", sha256=_SHA_B),
             ),
+            sra_libraries=FileDigest(name="sra_libraries.tsv.gz", sha256=_SHA_C),
         ),
     }
     return BiosampleIndexProvenance(**{**fields, **overrides})

@@ -12,9 +12,10 @@ from baccurate import paths
 from baccurate.extraction import extract
 from baccurate.extraction.extract import ExtractionReport
 from baccurate.extraction.selection import SelectionConfig
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS, SraRunCounts
 from baccurate.extraction.taxon_assignment import (
     GENOME_RESULT_COLUMNS,
-    SEQUENCE_ACCESSION_COLUMNS,
+    SEQUENCE_COLUMNS,
     TaxonSource,
 )
 from baccurate.extraction.taxonomy import TaxonMatch
@@ -66,7 +67,7 @@ def _write_index(
         *columns,
         "sra_bioproject_accessions",
         "genbank_bioproject_accessions",
-        *(column for column in GENOME_RESULT_COLUMNS if column not in columns),
+        *(column for column in (*GENOME_RESULT_COLUMNS, *SRA_RUN_COLUMNS) if column not in columns),
     )
     lines = ["\t".join(header)]
     for row in rows:
@@ -357,8 +358,8 @@ def test_extraction_writes_extracted_metadata_provenance(
     _configure_internal_paths(monkeypatch, snapshots)
     index = _write_index(
         tmp_path,
-        [("SAMN00000001", "ecoli", "SRR1,SRR2", "GCA_1.1")],
-        columns=("accession", "taxon_biosample", *SEQUENCE_ACCESSION_COLUMNS),
+        [("SAMN00000001", "ecoli", "SRR1,SRR2", "WGS,WGS", "ILLUMINA,unknown", "GCA_1.1")],
+        columns=("accession", "taxon_biosample", *SEQUENCE_COLUMNS),
     )
     extracted = tmp_path / "custom_metadata.tsv"
 
@@ -376,6 +377,14 @@ def test_extraction_writes_extracted_metadata_provenance(
     row = rows["SAMN00000001"]
     assert row["bioproject_accession"] == "PRJNA1050647"
     assert row["sra_run_accessions"] == "SRR1||SRR2"
+    assert row["sra_library_strategies"] == "WGS||WGS"
+    assert row["sra_platforms"] == "ILLUMINA||unknown"
+    assert report.sra_run_counts == SraRunCounts(
+        biosamples_by_strategy=Counter({"WGS": 1}),
+        biosamples_by_platform=Counter({"ILLUMINA": 1, "unknown": 1}),
+        unknown_strategy_runs=0,
+        unknown_platform_runs=1,
+    )
     assert row["genbank_assembly_accessions"] == "GCA_1.1"
     assert row["refseq_assembly_accessions"] == ""
     assert row["biosample_last_update"] == "2025-06-30T12:34:56.000"

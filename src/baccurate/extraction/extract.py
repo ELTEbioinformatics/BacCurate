@@ -12,8 +12,13 @@ from baccurate.adapters.staging import staged_outputs
 from baccurate.extraction.bioproject import BioProjectResolver, load_bioproject_accessions
 from baccurate.extraction.manual_review import ReviewWorklists
 from baccurate.extraction.selection import SelectionConfig
+from baccurate.extraction.sra_runs import SraRunCounts
 from baccurate.extraction.tables import COLUMNS, extracted_metadata_row
-from baccurate.extraction.taxon_assignment import TaxonSource, load_taxon_assignments
+from baccurate.extraction.taxon_assignment import (
+    SEQUENCE_COLUMNS,
+    TaxonSource,
+    load_taxon_assignments,
+)
 from baccurate.extraction.taxonomy import RegisteredTaxonomy, TaxonMatch
 from baccurate.extraction.xml import SelectionCounters, process_biosample_xml
 from baccurate.provenance.extracted_metadata import (
@@ -46,6 +51,7 @@ class ExtractionReport:
     taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = field(
         default_factory=Counter
     )
+    sra_run_counts: SraRunCounts = field(default_factory=SraRunCounts)
 
 
 def run_extraction(
@@ -82,6 +88,7 @@ def run_extraction(
     extracted_record_count = 0
     dropped_unlisted_count = 0
     taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
+    sra_run_counts = SraRunCounts()
 
     def _count_skipped(accession: str) -> None:
         nonlocal dropped_unlisted_count
@@ -125,6 +132,10 @@ def run_extraction(
                         decisions=record.decisions,
                     )
                 )
+                sra_run_counts.observe(
+                    dict(zip(SEQUENCE_COLUMNS, assignment.sequence_values, strict=True)),
+                    record_id=record.accession,
+                )
                 extracted_record_count += 1
                 taxon_assignment_counts[assignment.taxon_source, taxon_match] += 1
         bioproject_resolver.log_summary(logger)
@@ -165,4 +176,5 @@ def run_extraction(
         extracted_metadata_provenance_path=provenance_path,
         dropped_unlisted_count=dropped_unlisted_count,
         taxon_assignment_counts=taxon_assignment_counts,
+        sra_run_counts=sra_run_counts,
     )

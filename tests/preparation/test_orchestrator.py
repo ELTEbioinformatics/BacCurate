@@ -139,6 +139,8 @@ def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths)
             "atb_species": "Escherichia coli",
             "atb_hq": "false",
             "sra_run_accessions": "ERR2",
+            "sra_library_strategies": "unknown",
+            "sra_platforms": "unknown",
             "genbank_assembly_accessions": "GCA_000000001.1",
             "sra_bioproject_accessions": "PRJEB2",
             "genbank_bioproject_accessions": "PRJNA1",
@@ -157,6 +159,8 @@ def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths)
             "taxid": "10",
             "organism_value": "Escherichia coli K-12",
             "sra_run_accessions": "ERR1",
+            "sra_library_strategies": "unknown",
+            "sra_platforms": "unknown",
             "sra_bioproject_accessions": "PRJEB1",
         },
     }
@@ -168,7 +172,6 @@ def test_prepare_all_runs_every_step_end_to_end(fixture_paths: PreparationPaths)
     for manifest_path in (
         *fixture_paths.index_manifests().values(),
         fixture_paths.manifest_path("bioproject"),
-        fixture_paths.manifest_path("sra_metadata"),
     ):
         assert manifest_path.is_file()
 

@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 from baccurate.adapters.llm.client import LLMSettings
 from baccurate.extraction.selection import SelectionConfig, SelectionDecision, SelectionEvent
-from baccurate.extraction.taxon_assignment import SEQUENCE_ACCESSION_COLUMNS, TAXON_COLUMNS
+from baccurate.extraction.taxon_assignment import SEQUENCE_COLUMNS, TAXON_COLUMNS
 from baccurate.run.dataset_builder import (
     DatasetBuilder,
     DatasetBuildRequest,
@@ -216,22 +216,25 @@ def test_taxon_columns_pass_through_from_extracted_metadata(
     assert {column: built.records[0][column] for column in passed_through} == passed_through
 
 
-def test_sequence_accessions_pass_through_from_extracted_metadata(build_dataset) -> None:
+def test_sequence_columns_pass_through_from_extracted_metadata(build_dataset) -> None:
+    passed_through = {
+        "sra_run_accessions": "SRR1||SRR2",
+        "sra_library_strategies": "WGS||WGS",
+        "sra_platforms": "OXFORD_NANOPORE||unknown",
+        "refseq_assembly_accessions": "GCF_1.1",
+    }
     built = build_dataset(
-        [
-            _dated_record(
-                "LINKED", sra_run_accessions="SRR1||SRR2", refseq_assembly_accessions="GCF_1.1"
-            ),
-            _dated_record("UNLINKED"),
-        ],
+        [_dated_record("LINKED", **passed_through), _dated_record("UNLINKED")],
         (StandardizationTarget.DATE,),
     )
 
-    linked, unlinked = built.records
-    assert linked["sra_run_accessions"] == "SRR1||SRR2"
-    assert linked["genbank_assembly_accessions"] == ""
-    assert linked["refseq_assembly_accessions"] == "GCF_1.1"
-    assert unlinked["sra_run_accessions"] == ""
+    absent = dict.fromkeys(SEQUENCE_COLUMNS, "")
+    assert [
+        {column: record[column] for column in SEQUENCE_COLUMNS} for record in built.records
+    ] == [
+        absent | passed_through,
+        absent,
+    ]
 
 
 def _location_config() -> LocationConfig:
@@ -693,7 +696,7 @@ def test_unrequested_targets_omit_columns_instead_of_serializing_empty(
     assert built.columns == (
         "accession",
         "bioproject",
-        *SEQUENCE_ACCESSION_COLUMNS,
+        *SEQUENCE_COLUMNS,
         *TAXON_COLUMNS,
         *DATE_COLUMNS,
     )

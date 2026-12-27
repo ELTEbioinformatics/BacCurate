@@ -18,6 +18,7 @@ from typing import Literal
 from baccurate import snapshots
 from baccurate.adapters.llm.diagnostics import LLMObservability
 from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS, SraRunCounts
 from baccurate.extraction.taxon_assignment import (
     TAXON_COLUMNS,
     TaxonSource,
@@ -119,7 +120,7 @@ class RunReport:
         }
         timestamp = _local_timestamp()
         self._document: dict[str, object] = {
-            "schema_version": 10,
+            "schema_version": 11,
             "status": RunStatus.RUNNING.value,
             "phase": RunPhase.STARTING.value,
             "started_at": timestamp,
@@ -206,6 +207,7 @@ class RunReport:
             extracted_record_count=report.extracted_record_count,
             dropped_unlisted_count=report.dropped_unlisted_count,
             taxon_assignment_counts=report.taxon_assignment_counts,
+            sra_run_counts=report.sra_run_counts,
             selection_counts={
                 "inspected_pairs": report.counters.inspected,
                 "identified_pairs": report.counters.identified,
@@ -262,12 +264,13 @@ class RunReport:
             bioproject_manifest_path or snapshots.manifest_path("bioproject"),
         )
         taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] = Counter()
+        sra_run_counts = SraRunCounts()
         with extracted_metadata_path.open(newline="", encoding="utf-8") as stream:
             reader = csv.DictReader(stream, delimiter="\t")
             require_columns(
                 "Extracted metadata",
                 reader.fieldnames,
-                ("accession", "taxon_key", *TAXON_COLUMNS),
+                ("accession", "taxon_key", *SRA_RUN_COLUMNS, *TAXON_COLUMNS),
             )
             for row_number, record in enumerate(reader, start=1):
                 record_id = (record.get("accession") or "").strip() or f"row {row_number}"
@@ -275,6 +278,7 @@ class RunReport:
                     record, taxon_registry, record_id=record_id
                 )
                 taxon_assignment_counts[source_and_match] += 1
+                sra_run_counts.observe(record, record_id=record_id)
         biosample_manifest = snapshot_pair.biosample
         bioproject_manifest = snapshot_pair.bioproject
         manifests = (biosample_manifest, bioproject_manifest)
@@ -286,6 +290,7 @@ class RunReport:
             extracted_metadata_path=extracted_metadata_path,
             extracted_record_count=taxon_assignment_counts.total(),
             taxon_assignment_counts=taxon_assignment_counts,
+            sra_run_counts=sra_run_counts,
             extracted_metadata_provenance_path=provenance_path_for(extracted_metadata_path),
         )
         self._document["updated_at"] = _local_timestamp()
@@ -448,6 +453,7 @@ def _extraction_document(
     extracted_record_count: int | None = None,
     dropped_unlisted_count: int | None = None,
     taxon_assignment_counts: Counter[tuple[TaxonSource, TaxonMatch]] | None = None,
+    sra_run_counts: SraRunCounts | None = None,
     selection_counts: dict[str, int] | None = None,
     automatic_rejection_counts: dict[str, dict[str, int]] | None = None,
     unreviewed_count: int | None = None,
@@ -497,6 +503,15 @@ def _extraction_document(
             for match in TaxonMatch
         }
         document["taxon_source_match_counts"] = by_source
+    if sra_run_counts is not None:
+        document["sra_library_strategy_counts"] = _stable_json_value(
+            sra_run_counts.biosamples_by_strategy
+        )
+        document["sra_platform_counts"] = _stable_json_value(sra_run_counts.biosamples_by_platform)
+        document["sra_runs_with_unknown_value"] = {
+            "library_strategy": sra_run_counts.unknown_strategy_runs,
+            "platform": sra_run_counts.unknown_platform_runs,
+        }
     return document
 
 

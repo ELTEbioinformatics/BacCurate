@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from baccurate.adapters.compressed_io import open_text
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS
 from baccurate.extraction.taxonomy import RegisteredTaxonomy, TaxonMatch
 from baccurate.taxon_registry.registry import TaxonRegistry
 from baccurate.taxon_registry.species_label_matching import (
@@ -24,8 +25,8 @@ class TaxonSource(StrEnum):
     SUBMITTED = "submitted"
 
 
-SEQUENCE_ACCESSION_COLUMNS = (
-    "sra_run_accessions",
+SEQUENCE_COLUMNS = (
+    *SRA_RUN_COLUMNS,
     "genbank_assembly_accessions",
     "refseq_assembly_accessions",
 )
@@ -106,7 +107,7 @@ class TaxonAssignment:
     ani_species: str = NA
     in_atb: bool = False
     atb_species: str = NA
-    sequence_accessions: tuple[str, ...] = ("",) * len(SEQUENCE_ACCESSION_COLUMNS)
+    sequence_values: tuple[str, ...] = ("",) * len(SEQUENCE_COLUMNS)
     bioproject_accessions: tuple[str, ...] = ("",) * len(BIOPROJECT_ACCESSION_COLUMNS)
 
 
@@ -161,8 +162,8 @@ class TaxonAssignmentResolver:
             ani_species=ani_species,
             in_atb=_IN_ATB_VALUES[raw_in_atb],
             atb_species=atb_species,
-            sequence_accessions=_joined_accessions(row, SEQUENCE_ACCESSION_COLUMNS),
-            bioproject_accessions=_joined_accessions(row, BIOPROJECT_ACCESSION_COLUMNS),
+            sequence_values=_joined_values(row, SEQUENCE_COLUMNS),
+            bioproject_accessions=_joined_values(row, BIOPROJECT_ACCESSION_COLUMNS),
         )
 
     def _genome_result(
@@ -185,7 +186,7 @@ class TaxonAssignmentResolver:
         return None
 
 
-def _joined_accessions(row: Mapping[str, str | None], columns: tuple[str, ...]) -> tuple[str, ...]:
+def _joined_values(row: Mapping[str, str | None], columns: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(
         "" if (cell := (row.get(column) or "").strip()) in ("", NA) else cell.replace(",", "||")
         for column in columns
@@ -206,7 +207,9 @@ def load_taxon_assignments(
     with open_text(index_path, newline="") as f:
         reader = csv.DictReader(f, delimiter="\t")
         require_columns(
-            index_path, reader.fieldnames, (*GENOME_RESULT_COLUMNS, *BIOPROJECT_ACCESSION_COLUMNS)
+            index_path,
+            reader.fieldnames,
+            (*GENOME_RESULT_COLUMNS, *SRA_RUN_COLUMNS, *BIOPROJECT_ACCESSION_COLUMNS),
         )
         for row in reader:
             accession = (row.get("accession") or "").strip()

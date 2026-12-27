@@ -13,7 +13,7 @@ from pathlib import Path
 import duckdb
 
 from baccurate.adapters.script_logging import script_logging
-from baccurate.extraction.taxon_assignment import SEQUENCE_ACCESSION_COLUMNS
+from baccurate.extraction.taxon_assignment import SEQUENCE_COLUMNS
 from baccurate.paths import DEFAULT_ISOLATION_SOURCE_ONTOLOGY_DIRECTORY, REPO_ROOT
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.standardization.isolation_source_ontology import TERMS_FILENAME
@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 LIST_COLUMNS = frozenset(
     {
-        *SEQUENCE_ACCESSION_COLUMNS,
+        *SEQUENCE_COLUMNS,
         "bioproject",
         "date_diagnostics",
         "date_attr_orig",

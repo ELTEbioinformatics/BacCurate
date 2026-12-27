@@ -109,7 +109,8 @@ SNAPSHOTS: Mapping[str, SnapshotSpec] = MappingProxyType(
             manifest_file="sra_metadata.yaml",
             snapshot_id_prefix="ncbi-sra-metadata-full",
             snapshot_as_of=date(2026, 8, 14),
-            in_index_provenance=False,
+            run_report_key="sra_metadata",
+            run_report_order=6,
         ),
         "genbank": SnapshotSpec(
             key="genbank",
