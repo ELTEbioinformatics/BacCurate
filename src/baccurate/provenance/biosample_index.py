@@ -53,6 +53,7 @@ class BiosampleIndexInputs(BaseModel):
     id_lists_summary: FileDigest
     id_lists: tuple[FileDigest, ...]
     sequence_accessions: tuple[FileDigest, ...]
+    sra_libraries: FileDigest
 
 
 class BiosampleIndexProvenance(BaseModel):

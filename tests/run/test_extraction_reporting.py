@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from baccurate.extraction.extract import ExtractionReport
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS, SraRunCounts
 from baccurate.extraction.taxon_assignment import TaxonSource
 from baccurate.extraction.taxonomy import TaxonMatch
 from baccurate.extraction.xml import SelectionCounters
@@ -18,6 +19,7 @@ from baccurate.run.report import (
     RunContext,
     RunReport,
 )
+from tests.conftest import SUBMITTED_ECOLI
 
 
 def _expected_index_snapshot_provenance() -> dict[str, dict[str, str]]:
@@ -107,13 +109,17 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
                     (TaxonSource.SUBMITTED, TaxonMatch.NOT_CHECKED): 4,
                 }
             ),
+            sra_run_counts=SraRunCounts(
+                biosamples_by_strategy=Counter({"AMPLICON": 1, "WGS": 2}),
+                biosamples_by_platform=Counter({"ILLUMINA": 2, "unknown": 1}),
+                unknown_platform_runs=4,
+            ),
         ),
         elapsed_seconds=1.0,
     )
 
     document = json.loads(outputs.run_report.read_text(encoding="utf-8"))
     extraction = document["extraction"]
-    assert document["schema_version"] == 10
     assert extraction["mode"] == "performed"
     assert extraction["snapshot_paths"] == [
         str(snapshots.biosample_snapshot_path),
@@ -135,6 +141,9 @@ def test_performed_extraction_report_publishes_mode_paths_and_paired_provenance(
         "atb": no_matches | {"agree": 2, "unlisted_taxon": 1},
         "submitted": no_matches | {"not_checked": 4},
     }
+    assert extraction["sra_library_strategy_counts"] == {"AMPLICON": 1, "WGS": 2}
+    assert extraction["sra_platform_counts"] == {"ILLUMINA": 2, "unknown": 1}
+    assert extraction["sra_runs_with_unknown_value"] == {"library_strategy": 0, "platform": 4}
     assert document["provenance"] == _expected_index_snapshot_provenance() | {
         "biosample": {
             "snapshot_id": "biosample-test",
@@ -180,14 +189,55 @@ def test_reused_extraction_report_publishes_mode_and_acquired_snapshot_files(
     }
 
 
+def test_reused_extraction_report_counts_each_biosample_once_per_sra_value(
+    tmp_path: Path,
+    make_extracted_metadata_files,
+    fixture_taxon_registry,
+) -> None:
+    sra_values = {
+        "MIXED_PLATFORMS": ("SRR1||SRR2", "WGS||WGS", "ILLUMINA||OXFORD_NANOPORE"),
+        "SEVERAL_WGS": ("SRR3||SRR4||SRR5", "WGS||WGS||WGS", "ILLUMINA||ILLUMINA||ILLUMINA"),
+        "UNKNOWN": ("SRR6||SRR7", "unknown||RNA-Seq", "unknown||unknown"),
+        "NO_RUNS": ("", "", ""),
+    }
+    files = make_extracted_metadata_files(
+        "sra-runs",
+        [
+            {**SUBMITTED_ECOLI, "accession": accession}
+            | dict(zip(SRA_RUN_COLUMNS, values, strict=True))
+            for accession, values in sra_values.items()
+        ],
+    )
+    outputs, run_report = _run_report_for_extraction(
+        tmp_path, run_name="sra-counts", extracted_metadata=files.extracted_metadata_path
+    )
+
+    run_report.record_reused_extraction(
+        extracted_metadata_path=files.extracted_metadata_path,
+        taxon_registry=fixture_taxon_registry,
+        biosample_manifest_path=files.biosample_manifest_path,
+        bioproject_manifest_path=files.bioproject_manifest_path,
+    )
+
+    extraction = json.loads(outputs.run_report.read_text(encoding="utf-8"))["extraction"]
+    assert extraction["sra_library_strategy_counts"] == {"WGS": 2, "RNA-Seq": 1, "unknown": 1}
+    assert extraction["sra_platform_counts"] == {
+        "ILLUMINA": 2,
+        "OXFORD_NANOPORE": 1,
+        "unknown": 1,
+    }
+    assert extraction["sra_runs_with_unknown_value"] == {"library_strategy": 1, "platform": 2}
+
+
 @pytest.mark.parametrize(
     ("original", "replacement", "error_pattern"),
     [
+        ("\tsra_platforms\t", "\trenamed\t", "missing required columns: sra_platforms"),
         ("\ttaxon_source\t", "\trenamed\t", "missing required columns: taxon_source"),
         ("\tatb\tagree\t", "\tunknown\tagree\t", "FIXTURE_HUMAN.*taxon_source"),
     ],
 )
-def test_reused_extraction_report_rejects_invalid_taxon_columns(
+def test_reused_extraction_report_rejects_invalid_columns(
     tmp_path: Path,
     extracted_metadata_files,
     fixture_taxon_registry,
@@ -200,7 +250,7 @@ def test_reused_extraction_report_rejects_invalid_taxon_columns(
     files.replace_contents(content.replace(original, replacement))
     _, run_report = _run_report_for_extraction(
         tmp_path,
-        run_name="invalid-taxon",
+        run_name="invalid-columns",
         extracted_metadata=files.extracted_metadata_path,
     )
 

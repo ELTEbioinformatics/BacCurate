@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import gzip
+import io
+import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -62,6 +64,30 @@ def write_biosample_dump() -> Callable[[Path, list[tuple[str, str, str]]], Path]
         xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<BioSampleSet>\n{body}</BioSampleSet>\n'
         data = xml.encode("utf-8")
         path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
+        return path
+
+    return write
+
+
+@pytest.fixture
+def write_sra_metadata_archive() -> Callable[[Path, list[tuple[str, str]]], Path]:
+    """Write (submission accession, experiment XML) pairs in the layout of NCBI's archive."""
+
+    def write(path: Path, submissions: list[tuple[str, str]]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(path, "w:gz") as archive:
+            for submission, experiments in submissions:
+                directory = tarfile.TarInfo(submission)
+                directory.type = tarfile.DIRTYPE
+                archive.addfile(directory)
+                for kind, body in (
+                    ("submission", f'<SUBMISSION accession="{submission}"/>'),
+                    ("experiment", f"<EXPERIMENT_SET>{experiments}</EXPERIMENT_SET>"),
+                ):
+                    content = f'<?xml version="1.0" encoding="UTF-8"?>\n{body}\n'.encode()
+                    member = tarfile.TarInfo(f"{submission}/{submission}.{kind}.xml")
+                    member.size = len(content)
+                    archive.addfile(member, io.BytesIO(content))
         return path
 
     return write

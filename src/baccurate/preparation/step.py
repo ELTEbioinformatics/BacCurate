@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import tarfile
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +14,14 @@ from baccurate.adapters.script_logging import script_logging
 
 log = logging.getLogger(__name__)
 
-_HANDLED_ERRORS = (OSError, ValueError, EOFError, zlib.error, etree.XMLSyntaxError)
+_HANDLED_ERRORS = (
+    OSError,
+    ValueError,
+    EOFError,
+    zlib.error,
+    tarfile.TarError,
+    etree.XMLSyntaxError,
+)
 
 
 def run_step(log_path: Path, run: Callable[[], None]) -> int:

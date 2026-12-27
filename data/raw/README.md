@@ -40,6 +40,8 @@ This folder contains immutable pipeline inputs.
     rows, joined with `,`, or `NA`.
   - `genbank_bioproject_accessions` - Submission BioProject accessions of the GenBank genome
     assemblies, joined with `,`, or `NA`.
+  - `sra_library_strategies` - Library strategies aligned with `sra_run_accessions` (duplicates kept, `unknown` if missing), joined with `,`, or `NA`.
+  - `sra_platforms` - Sequencing platforms, same format as `sra_library_strategies`.
 
 - `biosample_index.provenance.yaml` - Portable provenance record written alongside
   `biosample_index.tsv.gz` by `uv run baccurate-prepare index`. Records the index digest and row
@@ -69,9 +71,22 @@ This folder contains immutable pipeline inputs.
   Read by `uv run baccurate-prepare accessions` and `uv run baccurate-prepare index`, which fail
   when its taxon keys differ from `config/taxa.yaml`.
 
+- `NCBI_SRA_Metadata_Full_20260814.tar.gz` - NCBI's
+  [full SRA metadata archive](https://ftp.ncbi.nlm.nih.gov/sra/reports/Metadata/NCBI_SRA_Metadata_Full_20260814.tar.gz)
+  of 2026-08-14. Read by `uv run baccurate-prepare sra-libraries`.
+
+- `sra_libraries.tsv.gz` - Public SRA runs of in-scope BioSample records, sorted by run
+  accession. Generated from `sequence_accessions/sra_run_experiments.tsv.gz` with `uv run baccurate-prepare sra-libraries`.
+  Columns:
+  - `sra_run_accession` - SRA run accession.
+  - `library_strategy` - Library strategy of the run's experiment, such as `WGS`.
+  - `library_source` - Library source of the run's experiment, such as `GENOMIC`.
+  - `platform` - Sequencing platform of the run's experiment, such as `ILLUMINA`.
+
 - `sequence_accessions/` - Compressed two-column intermediate files generated from the SRA, GenBank
   Assembly, and RefSeq Assembly bulk reports: `sra_runs.tsv.gz`, `genbank_assemblies.tsv.gz`,
-  `refseq_assemblies.tsv.gz`, `sra_bioprojects.tsv.gz`, and `genbank_bioprojects.tsv.gz`. Written by
+  `refseq_assemblies.tsv.gz`, `sra_bioprojects.tsv.gz`, `genbank_bioprojects.tsv.gz`, and
+  `sra_run_experiments.tsv.gz` (the SRA experiment of each run in `sra_runs.tsv.gz`). Written by
   `uv run baccurate-prepare accessions`; pass `--reports` to refresh only some of them.
 
 - `SRA_Accessions.tab`, `assembly_summary_genbank.txt`, and `assembly_summary_refseq.txt` - Bulk

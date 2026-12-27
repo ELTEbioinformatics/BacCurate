@@ -41,6 +41,7 @@ _MANIFEST_DATES = {
     "biosample_dump": date(2026, 7, 9),
     "taxonomy": date(2026, 7, 9),
     "sra": date(2026, 7, 10),
+    "sra_metadata": date(2026, 8, 14),
     "genbank": date(2026, 7, 10),
     "refseq": date(2026, 7, 10),
     "atb": date(2025, 5, 1),
@@ -115,7 +116,11 @@ def setup_inputs(
 
         paths.sequence_accessions_dir.mkdir(parents=True, exist_ok=True)
         sequence_rows = {
-            "sra_runs.tsv.gz": [["SAMN_BOTH_REG", "SRR1,SRR2"]],
+            "sra_runs.tsv.gz": [
+                ["SAMN_ANI_ONLY", "SRR3,SRR4"],
+                ["SAMN_BOTH_OUT", "SRR5"],
+                ["SAMN_BOTH_REG", "SRR1,SRR2"],
+            ],
             "sra_bioprojects.tsv.gz": [["SAMN_BOTH_REG", "PRJNA1"]],
         }
         for filename, column in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES:
@@ -123,6 +128,18 @@ def setup_inputs(
                 paths.sequence_accessions_dir / filename,
                 [["accession", column], *sequence_rows.get(filename, [])],
             )
+
+        write_tsv(
+            paths.sra_libraries,
+            [
+                ["sra_run_accession", "library_strategy", "library_source", "platform"],
+                ["SRR1", "WGS", "GENOMIC", "OXFORD_NANOPORE"],
+                ["SRR2", "RNA-Seq", "TRANSCRIPTOMIC", "ILLUMINA"],
+                ["SRR3", "WGS", "GENOMIC", "ILLUMINA"],
+                ["SRR4", "WGS", "GENOMIC", "ILLUMINA"],
+                ["SRR5", "unknown", "unknown", "unknown"],
+            ],
+        )
 
         paths.manifests_dir.mkdir(parents=True, exist_ok=True)
         for role, retrieved_on in (_MANIFEST_DATES | manifest_dates).items():
@@ -172,6 +189,9 @@ def test_cli_unifies_taxonomy_and_registered_genome_results(
             "ani_taxid": "623",
             "atb_species": "Salmonella enterica",
             "atb_hq": "true",
+            "sra_run_accessions": "SRR3,SRR4",
+            "sra_library_strategies": "WGS,WGS",
+            "sra_platforms": "ILLUMINA,ILLUMINA",
         },
         "SAMN_NCBI_ONLY": ecoli | {"in_atb": "false"},
         "SAMN_BOTH_REG": ecoli
@@ -180,9 +200,19 @@ def test_cli_unifies_taxonomy_and_registered_genome_results(
             "atb_species": "Escherichia coli",
             "atb_hq": "true",
             "sra_run_accessions": "SRR1,SRR2",
+            "sra_library_strategies": "WGS,RNA-Seq",
+            "sra_platforms": "OXFORD_NANOPORE,ILLUMINA",
             "sra_bioproject_accessions": "PRJNA1",
         },
-        "SAMN_BOTH_OUT": ecoli | in_atb | {"atb_species": "Salmonella enterica", "atb_hq": "false"},
+        "SAMN_BOTH_OUT": ecoli
+        | in_atb
+        | {
+            "atb_species": "Salmonella enterica",
+            "atb_hq": "false",
+            "sra_run_accessions": "SRR5",
+            "sra_library_strategies": "unknown",
+            "sra_platforms": "unknown",
+        },
         "SAMN_BOTH_UNKNOWN": ecoli | in_atb | {"atb_hq": "false"},
         "SAMN_ATB_ONLY_REG": in_atb
         | {
@@ -224,6 +254,25 @@ def test_cli_keeps_the_previous_index_when_manifests_disagree(
     assert expected_log in (paths.raw_dir / "prepare_index.log").read_text(encoding="utf-8")
 
 
+def test_cli_rejects_an_indexed_run_that_the_library_table_lacks(
+    setup_inputs: Callable[..., PreparationPaths],
+    root_args: Callable[[PreparationPaths], list[str]],
+    write_tsv: Callable[[Path, list[list[str]]], Path],
+) -> None:
+    paths = setup_inputs()
+    write_tsv(
+        paths.sequence_accessions_dir / "sra_runs.tsv.gz",
+        [["accession", "sra_run_accessions"], ["SAMN_BOTH_REG", "SRR1,SRR_ABSENT"]],
+    )
+
+    assert main(["index", *root_args(paths)]) == 1
+
+    assert not paths.index_output.exists()
+    log_text = (paths.raw_dir / "prepare_index.log").read_text(encoding="utf-8")
+    assert "SRR_ABSENT" in log_text
+    assert str(paths.sra_libraries) in log_text
+
+
 def test_cli_reports_missing_prerequisites_together(
     setup_inputs: Callable[..., PreparationPaths],
     root_args: Callable[[PreparationPaths], list[str]],
@@ -238,6 +287,7 @@ def test_cli_reports_missing_prerequisites_together(
         paths.id_lists_dir / "summary.tsv",
         *paths.index_manifests().values(),
         *paths.sequence_accessions_dir.iterdir(),
+        paths.sra_libraries,
     ]
     for path in missing:
         path.unlink()
@@ -284,6 +334,7 @@ def test_cli_logs_input_digests_and_writes_portable_provenance(
                 digest(paths.sequence_accessions_dir / filename, f"sequence_accessions/{filename}")
                 for filename, _ in biosample_index.SEQUENCE_ACCESSION_INTERMEDIATES
             ),
+            sra_libraries=digest(paths.sra_libraries),
         ),
     )
 
@@ -361,6 +412,7 @@ def test_build_respects_custom_provenance_path(
             taxa_yaml_path=paths.taxa_yaml,
         ),
         sequence_accessions_dir=paths.sequence_accessions_dir,
+        sra_libraries_path=paths.sra_libraries,
         output_path=paths.index_output,
         manifest_paths=paths.index_manifests(),
         provenance_path=custom_provenance,

@@ -314,6 +314,7 @@ def test_isolation_source_run_report_adds_loaded_config_provenance_to_snapshot_p
         "ani",
         "atb",
         "taxonomy",
+        "sra_metadata",
         "isolation_source",
     }
     assert run_report["provenance"]["isolation_source"] == expected
@@ -450,9 +451,10 @@ def test_pipeline_cli_forwards_taxonomy_dumps_to_extraction_and_compares_taxa(
     prepared_index = tmp_path / "biosample_index.tsv"
     prepared_index.write_text(
         "accession\ttaxon_biosample\tani_species\tani_taxid\tin_atb\tatb_species\t"
+        "sra_run_accessions\tsra_library_strategies\tsra_platforms\t"
         "sra_bioproject_accessions\tgenbank_bioproject_accessions\n"
-        "SAMN_REFINE\tNA\tEscherichia coli\t562\ttrue\tEscherichia coli\tNA\tNA\n"
-        "SAMN_SAME\tNA\tNA\tNA\ttrue\tEscherichia coli\tNA\tNA\n",
+        "SAMN_REFINE\tNA\tEscherichia coli\t562\ttrue\tEscherichia coli\tNA\tNA\tNA\tNA\tNA\n"
+        "SAMN_SAME\tNA\tNA\tNA\ttrue\tEscherichia coli\tNA\tNA\tNA\tNA\tNA\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(paths, "DEFAULT_BIOSAMPLE_SNAPSHOT_PATH", snapshots.biosample_snapshot_path)

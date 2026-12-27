@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS
 from baccurate.extraction.taxon_assignment import (
     GENOME_RESULT_COLUMNS,
     TaxonAssignment,
@@ -21,6 +22,9 @@ _ABSENT = {
     "ani_taxid": "NA",
     "in_atb": "false",
     "atb_species": "NA",
+    "sra_run_accessions": "NA",
+    "sra_library_strategies": "NA",
+    "sra_platforms": "NA",
     "sra_bioproject_accessions": "NA",
     "genbank_bioproject_accessions": "NA",
 }
@@ -100,9 +104,12 @@ def test_assignments_carry_the_bulk_report_bioprojects(tmp_path: Path) -> None:
     assert assignments["no-projects"].bioproject_accessions == ("", "")
 
 
-def test_index_without_genome_result_columns_is_rejected(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=", ".join(GENOME_RESULT_COLUMNS)):
-        _load(tmp_path, [], columns=[c for c in _ABSENT if c not in GENOME_RESULT_COLUMNS])
+@pytest.mark.parametrize("missing", [GENOME_RESULT_COLUMNS, SRA_RUN_COLUMNS])
+def test_index_without_required_columns_is_rejected(
+    tmp_path: Path, missing: tuple[str, ...]
+) -> None:
+    with pytest.raises(ValueError, match=f"missing required columns: {', '.join(missing)}$"):
+        _load(tmp_path, [], columns=[c for c in _ABSENT if c not in missing])
 
 
 @pytest.mark.parametrize(

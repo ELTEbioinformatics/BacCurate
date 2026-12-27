@@ -18,11 +18,12 @@ from baccurate.preparation.inputs import latest_mtime_date, require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
 from baccurate.provenance.sha256 import sha256_file
 from baccurate.provenance.snapshot_manifest import SnapshotFile, SnapshotManifest
-from baccurate.snapshots import SNAPSHOTS
+from baccurate.snapshots import SNAPSHOTS, SRA_RUN_EXPERIMENTS_FILE
 
 log = logging.getLogger(__name__)
 
 SRA_SUBMISSION_PROJECT_TYPES = frozenset({"RUN", "EXPERIMENT"})
+RUN_EXPERIMENT_COLUMNS = ("sra_run_accession", "sra_experiment_accession")
 
 
 @dataclass(slots=True)
@@ -47,6 +48,7 @@ class _FilterResult:
     exclusions: Counter[str]
     accepted_rows: int
     snapshot_sha256: str
+    experiment_by_run: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +57,7 @@ class _BulkReport:
     sequence_table: tuple[str, str]
     filter_report: Callable[[Path, set[str], bool], _FilterResult]
     bioproject_table: tuple[str, str] | None = None
+    run_experiments_file: str | None = None
 
 
 def _hashed_lines(path: Path, snapshot_digest) -> Iterator[str]:
@@ -103,6 +106,7 @@ def _filter_sra(
     accepted_rows = 0
     sequence_accessions_by_biosample: dict[str, set[str]] = defaultdict(set)
     bioprojects = _BioProjectAccessions()
+    experiment_by_run: dict[str, str] = {}
     for row in reader:
         if (
             collect_bioprojects
@@ -118,6 +122,7 @@ def _filter_sra(
                 break
         else:
             sequence_accessions_by_biosample[row["BioSample"]].add(row["Accession"])
+            experiment_by_run[row["Accession"]] = row["Experiment"]
             accepted_rows += 1
     return _FilterResult(
         sequence_accessions_by_biosample=sequence_accessions_by_biosample,
@@ -125,6 +130,7 @@ def _filter_sra(
         exclusions=exclusions,
         accepted_rows=accepted_rows,
         snapshot_sha256=snapshot_digest.hexdigest(),
+        experiment_by_run=experiment_by_run,
     )
 
 
@@ -180,6 +186,7 @@ BULK_REPORTS = {
         sequence_table=("sra_runs.tsv.gz", "sra_run_accessions"),
         filter_report=_filter_sra,
         bioproject_table=("sra_bioprojects.tsv.gz", "sra_bioproject_accessions"),
+        run_experiments_file=SRA_RUN_EXPERIMENTS_FILE,
     ),
     "genbank": _BulkReport(
         label="GenBank",
@@ -197,20 +204,19 @@ BULK_REPORTS = {
 
 
 def _write_intermediate(
-    path: Path,
-    sequence_accession_column: str,
-    sequence_accessions_by_biosample: dict[str, set[str]],
+    path: Path, columns: tuple[str, str], value_by_key: Mapping[str, str]
 ) -> None:
     with open_deterministic_gzip_text(path) as text_stream:
         writer = csv.writer(text_stream, delimiter="\t", lineterminator="\n")
-        writer.writerow(("accession", sequence_accession_column))
-        for biosample_accession in sorted(sequence_accessions_by_biosample):
-            writer.writerow(
-                (
-                    biosample_accession,
-                    ",".join(sorted(sequence_accessions_by_biosample[biosample_accession])),
-                )
-            )
+        writer.writerow(columns)
+        writer.writerows(sorted(value_by_key.items()))
+
+
+def _join_accessions(accessions_by_biosample: Mapping[str, set[str]]) -> dict[str, str]:
+    return {
+        biosample_accession: ",".join(sorted(accessions))
+        for biosample_accession, accessions in accessions_by_biosample.items()
+    }
 
 
 def _log_result(report: _BulkReport, snapshot_path: Path, result: _FilterResult) -> None:
@@ -274,13 +280,22 @@ def _write_report_outputs(
         snapshot_path, biosample_accessions, report.bioproject_table is not None
     )
     _log_result(report, snapshot_path, result)
-    tables = [(*report.sequence_table, result.sequence_accessions_by_biosample)]
+    name, column = report.sequence_table
+    tables = [
+        (name, ("accession", column), _join_accessions(result.sequence_accessions_by_biosample))
+    ]
     if report.bioproject_table:
-        tables.append((*report.bioproject_table, result.bioprojects.accessions_by_biosample))
+        name, column = report.bioproject_table
+        projects = _join_accessions(result.bioprojects.accessions_by_biosample)
+        tables.append((name, ("accession", column), projects))
+    if report.run_experiments_file:
+        tables.append(
+            (report.run_experiments_file, RUN_EXPERIMENT_COLUMNS, result.experiment_by_run)
+        )
     with staged_outputs() as stage:
-        for output_name, column, accessions_by_biosample in tables:
+        for output_name, columns, value_by_key in tables:
             staged_path = stage(output_dir / output_name)
-            _write_intermediate(staged_path, column, accessions_by_biosample)
+            _write_intermediate(staged_path, columns, value_by_key)
             log.info(
                 "%s intermediate: %s | sha256: %s",
                 report.label,

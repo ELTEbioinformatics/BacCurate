@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from baccurate.extraction.sra_runs import SRA_RUN_COLUMNS
 from baccurate.extraction.tables import COLUMNS
 from baccurate.extraction.taxon_assignment import TAXON_COLUMNS
 from baccurate.provenance.extracted_metadata import ExtractedMetadataError
@@ -44,14 +45,15 @@ def test_dataset_builder_rejects_changed_extracted_metadata_before_streaming(
         _build_date_only(fixture_dataset_builder, files, fixture_taxon_registry, tmp_path)
 
 
-def test_dataset_builder_rejects_missing_taxon_columns(
+@pytest.mark.parametrize("missing", [("taxon_key", *TAXON_COLUMNS), SRA_RUN_COLUMNS])
+def test_dataset_builder_rejects_missing_columns(
     tmp_path: Path,
     extracted_metadata_files,
     fixture_dataset_builder: DatasetBuilder,
     fixture_taxon_registry,
+    missing: tuple[str, ...],
 ) -> None:
     files = extracted_metadata_files
-    missing = ("taxon_key", *TAXON_COLUMNS)
     files.replace_contents("\t".join(c for c in COLUMNS if c not in missing) + "\n")
 
     with pytest.raises(ValueError, match=f"missing required columns: {', '.join(missing)}$"):
@@ -69,9 +71,11 @@ def test_dataset_builder_rejects_missing_taxon_columns(
         ({"taxon_match": "both_agree"}, "taxon_match"),
         ({"taxon_source": "ncbi_ani"}, "species columns give 'atb'"),
         ({"taxon_match": "not_checked"}, "contradictory"),
+        ({"sra_platforms": "ILLUMINA"}, "sra_platforms: 1"),
+        ({"sra_library_strategies": ""}, "sra_library_strategies: 0"),
     ],
 )
-def test_dataset_builder_rejects_invalid_taxon_values(
+def test_dataset_builder_rejects_invalid_values(
     tmp_path: Path,
     make_extracted_metadata_files,
     fixture_dataset_builder: DatasetBuilder,
@@ -87,9 +91,12 @@ def test_dataset_builder_rejects_invalid_taxon_values(
         "atb_species": "Escherichia coli",
         "taxon_source": "atb",
         "taxon_match": "agree",
+        "sra_run_accessions": "SRR1||SRR2",
+        "sra_library_strategies": "WGS||WGS",
+        "sra_platforms": "ILLUMINA||ILLUMINA",
         **values,
     }
-    files = make_extracted_metadata_files("invalid-taxon", [record])
+    files = make_extracted_metadata_files("invalid-values", [record])
 
     with pytest.raises(ValueError, match=f"SAMN_INVALID.*{message}"):
         _build_date_only(fixture_dataset_builder, files, fixture_taxon_registry, tmp_path)

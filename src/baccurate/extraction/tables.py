@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 from baccurate.extraction.selection import EXTRACTION_TARGET_ORDER, SelectionDecision
 from baccurate.extraction.taxon_assignment import (
-    SEQUENCE_ACCESSION_COLUMNS,
+    SEQUENCE_COLUMNS,
     TAXON_COLUMNS,
     TaxonAssignment,
 )
@@ -17,7 +17,7 @@ from baccurate.targets import (
 COLUMNS = [
     "accession",
     "bioproject_accession",
-    *SEQUENCE_ACCESSION_COLUMNS,
+    *SEQUENCE_COLUMNS,
     "taxon_key",
     *TAXON_COLUMNS,
     "strain",
@@ -63,7 +63,7 @@ def extracted_metadata_row(
     extracted_metadata_values = [
         accession,
         bioproject_accession,
-        *assignment.sequence_accessions,
+        *assignment.sequence_values,
         assignment.taxon_key,
         assignment.taxon,
         ncbi_organism,

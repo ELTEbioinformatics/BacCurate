@@ -1,4 +1,4 @@
-"""Build the BioSample index from ID lists, genome results, and sequence accessions."""
+"""Build the BioSample index from ID lists, genome results, and SRA and assembly data."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pandas as pd
 
 from baccurate.adapters.compressed_io import open_deterministic_gzip_text
 from baccurate.adapters.staging import staged_outputs
+from baccurate.adapters.tsv import iter_tsv_rows
 from baccurate.preparation import sequence_accessions
 from baccurate.preparation.inputs import require_files
 from baccurate.preparation.scope import ScopeInputs, build_closure, find_id_lists, load_scope
@@ -36,6 +37,10 @@ SEQUENCE_ACCESSION_INTERMEDIATES: tuple[tuple[str, str], ...] = (
         if report.bioproject_table is not None
     ),
 )
+SRA_LIBRARY_FIELD_BY_INDEX_COLUMN = {
+    "sra_library_strategies": "library_strategy",
+    "sra_platforms": "platform",
+}
 COLUMNS = [
     "accession",
     "taxon_biosample",
@@ -47,6 +52,7 @@ COLUMNS = [
     "taxid",
     "organism_value",
     *(column for _, column in SEQUENCE_ACCESSION_INTERMEDIATES),
+    *SRA_LIBRARY_FIELD_BY_INDEX_COLUMN,
 ]
 
 
@@ -108,6 +114,34 @@ def load_biosample_linked_accession_column(
     )
 
 
+def load_sra_library_columns(
+    path: Path, run_accessions: pd.Series
+) -> tuple[dict[str, list[str]], FileDigest]:
+    """Return each SRA library column, with one value per run in the order of run_accessions."""
+    file_sha256 = sha256_file(path)
+    log.info("SRA library table: %s | sha256: %s", path, file_sha256)
+    library_by_run = {
+        run: library
+        for _, (run, *library) in iter_tsv_rows(
+            path, ("sra_run_accession", *SRA_LIBRARY_FIELD_BY_INDEX_COLUMN.values())
+        )
+    }
+    runs_by_row = [[] if cell == NA else cell.split(",") for cell in run_accessions]
+    missing = [run for runs in runs_by_row for run in runs if run not in library_by_run]
+    if missing:
+        raise ValueError(
+            f"{path}: {len(missing)} SRA runs are missing, such as {missing[0]}; "
+            "the SRA library table and the SRA run accessions were built from different inputs"
+        )
+    columns = {
+        column: [
+            ",".join(library_by_run[run][position] for run in runs) or NA for runs in runs_by_row
+        ]
+        for position, column in enumerate(SRA_LIBRARY_FIELD_BY_INDEX_COLUMN)
+    }
+    return columns, FileDigest(name=path.name, sha256=file_sha256)
+
+
 def _load_and_check_manifests(manifest_paths: dict[str, Path]) -> dict[str, ManifestRecord]:
     manifests = {}
     records: dict[str, ManifestRecord] = {}
@@ -161,6 +195,7 @@ def build(
     id_lists_dir: Path,
     scope_inputs: ScopeInputs,
     sequence_accessions_dir: Path,
+    sra_libraries_path: Path,
     output_path: Path,
     manifest_paths: dict[str, Path],
     provenance_path: Path | None = None,
@@ -177,6 +212,7 @@ def build(
         summary_path,
         *manifest_paths.values(),
         *(sequence_accessions_dir / filename for filename, _ in SEQUENCE_ACCESSION_INTERMEDIATES),
+        sra_libraries_path,
     )
     taxon_registry = scope_inputs.taxon_registry
     taxa_yaml_sha256 = sha256_file(scope_inputs.taxa_yaml_path)
@@ -224,7 +260,10 @@ def build(
     df["organism_value"] = df["accession"].map(org_by_acc).fillna(NA)
     for column, accessions_by_biosample in sequence_accessions_by_column.items():
         df[column] = df["accession"].map(accessions_by_biosample).fillna(NA)
-    df = df[COLUMNS]
+    sra_library_columns, sra_libraries_digest = load_sra_library_columns(
+        sra_libraries_path, df["sra_run_accessions"]
+    )
+    df = df.assign(**sra_library_columns)[COLUMNS]
 
     atb_hq_counts = df["atb_hq"].value_counts()
     log.info(
@@ -274,6 +313,7 @@ def build(
                 id_lists_summary=FileDigest(name="id_lists/summary.tsv", sha256=summary_sha256),
                 id_lists=id_list_digests,
                 sequence_accessions=sequence_accession_digests,
+                sra_libraries=sra_libraries_digest,
             ),
         )
         provenance.write(stage(provenance_path))

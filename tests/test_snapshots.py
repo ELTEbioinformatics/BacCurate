@@ -22,6 +22,7 @@ def test_every_registered_snapshot_has_a_manifest_file_and_expected_consumer_ord
         "biosample_dump",
         "taxonomy",
         "sra",
+        "sra_metadata",
         "genbank",
         "refseq",
         "atb",
@@ -34,6 +35,7 @@ def test_every_registered_snapshot_has_a_manifest_file_and_expected_consumer_ord
         "ani",
         "atb",
         "taxonomy",
+        "sra_metadata",
     )
     assert expected_provenance_keys == INDEX_MANIFEST_KEYS
     assert tuple(INDEX_SNAPSHOT_MANIFESTS) == expected_report_keys
