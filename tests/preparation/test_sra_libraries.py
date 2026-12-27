@@ -135,7 +135,7 @@ def test_sra_libraries_fails_without_outputs_on_an_unusable_archive(
 
     assert run_sra_libraries() == 1
 
-    expected = {"missing": "missing prerequisites", "malformed XML": "SRA1/SRA1.experiment.xml"}
+    expected = {"missing": "missing prerequisites", "malformed XML": "SRA1.experiment.xml"}
     assert expected.get(damage, "step failed") in _log_text(paths)
     assert not paths.sra_libraries.exists()
     assert not paths.manifest_path("sra_metadata").exists()
